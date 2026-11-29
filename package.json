@@ -1,0 +1,16 @@
+{
+  "name": "chatgpt-session-workbench",
+  "version": "0.4.63",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test:closed-watch:browser": "node tests/closed-watch-mv3.cjs",
+    "test": "node --test --test-concurrency=1 --test-timeout=30000 \"tests/*.test.js\" \"tests/*.test.cjs\"",
+    "test:browser": "node tests/browser-smoke.cjs",
+    "test:refresh:browser": "node tests/session-refresh-mv3.cjs",
+    "test:refresh:upgrade:browser": "node tests/session-refresh-upgrade-browser.cjs",
+    "check": "node --check collection-lifecycle.js && node --check work-execution.js && node --check work-rendered-turn.js && node --check work-execution-page.js && node --check model.js && node --check repository.js && node --check current-selection.js && node --check bookmark-open.js && node --check receiver-recovery.js && node --check dots.js && node --check dots-unread.js && node --check refresh-cadence.js && node --check codex-status.js && node --check diagnostics.js && node --check session-refresh.js && node --check closed-watch.js && node --check opened-refresh.js && node --check opened-archive.js && node --check background.js && node --check preferences.js && node --check navigation.js && node --check tab-groups.js && node --check onboarding.js && node --check dots-guide.js && node --check tutorial.js && node --check tutorial-tabs.js && node --check quick-button.js && node --check quick-guide.js && node --check panel-diagnostics.js && node --check panel.js && node --check chatgpt-dom.js && node --check statistics.js && node --check content.js && node --check network-metadata.js && node --check passive-network.js"
+  }
+}

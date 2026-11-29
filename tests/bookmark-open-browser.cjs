@@ -1,0 +1,126 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
+const fixture=require('./current-selection-browser.cjs');
+const session='08880000-c0de-4000-8000-000000000002',old='9a14a81a-33ed-4d32-8c69-c5541cdeae5a',head='8cef4ddb-ad25-44eb-8a6c-df1fcff6ffd4';
+const saved={author:'assistant',phase:'generating',messageId:'work-'+old+'-assistant',userMessageId:'work-'+old+'-user',revision:7,observedAt:1793621809012};
+let mode='complete',delayNextResponse=false,holdNextResource=false;const pendingResources=new Set();
+function serve(req,res){
+ if(req.url.includes('/c/08880000-c0de-4000-8000-000000000001'))return fixture.serve({url:'/c/'+session},{writeHead:(...args)=>res.writeHead(...args),end:html=>res.end(html.replaceAll(head,'338a54ac-1337-4a90-bc7a-d4b7266df8dc')+'<script>const t=document.querySelector("[data-talvt-turn-state]");t.append(t.querySelector("section"));</script>')});
+ if(req.url==='/fixture-pending.png'){res.writeHead(200,{'content-type':'image/png','cache-control':'no-store'});res.write(Buffer.from([137,80,78,71]));pendingResources.add(res);res.on('close',()=>pendingResources.delete(res));return true;}return fixture.serve(req,{writeHead:(...args)=>res.writeHead(...args),end:html=>{const delay=delayNextResponse?8000:0;delayNextResponse=false;const waitingImage=holdNextResource?'<img src="/fixture-pending.png" alt="">':'';holdNextResource=false;setTimeout(()=>res.end((mode==='stop'?html.replace('</form>','<button data-testid="stop-button">Stop</button></form>'):html)+'<aside id="fixture-shell"></aside><script>if(location.hash.startsWith("#workbench-refresh-"))history.replaceState(null,"",location.pathname+location.search);window.shellMutations=0;setInterval(()=>{document.querySelector("#fixture-shell").className="paint-"+(++window.shellMutations)},60);</script>'+waitingImage),delay);}});}
+async function run({send,runtime,until,worker,origin,output,version}){
+ assert.equal(process.env.WORKBENCH_REAL_THROTTLE,'1');const raw=worker;worker=s=>raw(`(async()=>{${s}})()`);const id='chatgpt:'+session,url='https://chatgpt.com/c/'+session,checks=[];
+ await worker(`const s=BookmarkModel.addBookmark(BookmarkModel.createCategory(BookmarkModel.emptyState(),{id:'case',name:'Case'}),{url:'${url}',title:'AlphaStar synthetic',categoryId:'case'});s.bookmarks[0].replyState=${JSON.stringify(saved)};await chrome.storage.local.set({sessionBookmarks:s,sessionBookmarksOnboarding:{version:1,status:'existing',step:0,hint:'off'}});globalThis.autoPanel=await chrome.tabs.create({url:'${origin}/panel.html',active:true});`);
+ const attach=async(url,visible=false)=>until(async()=>{for(const t of (await send('Target.getTargets')).targetInfos.filter(t=>t.url===url)){
+  const session=(await send('Target.attachToTarget',{targetId:t.targetId,flatten:true})).sessionId,read=runtime(session);
+  if(!visible||await read('document.visibilityState')==='visible')return read;
+  await send('Target.detachFromTarget',{sessionId:session});
+ }},Boolean,url);
+ const panel=await attach(origin+'/panel.html'),read=()=>worker(`return (await repository.dispatch('load')).state.bookmarks[0];`);
+ const view=()=>panel(`(()=>{const r=document.querySelector('[data-bookmark-id="${id}"]');return {red:r?.querySelector('.reply-marker')?.textContent||null,count:document.querySelector('.reply-count')?.textContent||null,ready:!!r?.querySelector('.bookmark-link')}})()`);
+ const click=()=>panel(`document.querySelector('[data-bookmark-id="${id}"] .bookmark-link').click()`);
+ await until(view,v=>v.ready,'bookmark list');assert.equal((await view()).red,null);assert.equal((await read()).replyState.revision,7);
+ const settings=await panel(`({sync:!!document.querySelector('#sync-current'),refresh:document.querySelector('#refresh-sessions')?.textContent})`);
+ assert.equal(settings.sync,false);assert.equal(settings.refresh,'刷新全部已收藏会话');checks.push('settings has no sync-current button and retains refresh-all');
+ // Use the real closed-watch lifecycle and persisted three-minute claim. Only
+ // service time is advanced; the synthetic page and browser events remain real.
+ await worker(`globalThis.monitorOffset=0;const clock=()=>Date.now()+monitorOffset;
+ const budget=BookmarkRefreshCadence.createStore(chrome.storage.local,clock);
+ Object.assign(closedWatch,BookmarkClosedWatch.createService({browser:chrome,repository:activeRepository,now:clock,claim:budget.claim,preserveStartupDeadline:true}));
+ await closedWatch.recover();const source=await chrome.tabs.create({url:'${url}',active:false});await closedWatch.tabSeen(source);
+ await chrome.tabs.remove(source.id);await closedWatch.tabRemoved(source.id);
+ globalThis.monitorTrace={activations:[],windows:0};chrome.tabs.onActivated.addListener(e=>monitorTrace.activations.push(e.tabId));
+ const originalCreate=chrome.windows.create.bind(chrome.windows);chrome.windows.create=(...a)=>{monitorTrace.windows++;return originalCreate(...a)};
+ globalThis.realRemove=chrome.tabs.remove.bind(chrome.tabs);globalThis.holdMonitorCleanup=true;
+ chrome.tabs.remove=async id=>{const t=await chrome.tabs.get(id);if(holdMonitorCleanup&&closedWatch.ownsInactive(t))throw Error('synthetic cleanup delay');return realRemove(id)};
+ monitorOffset=180001;globalThis.monitorRun=closedWatch.tick();`);
+ const monitor=await until(()=>worker(`return (await chrome.tabs.query({})).find(t=>closedWatch.ownsInactive(t)&&t.url==='${url}'&&t.status==='complete');`),Boolean,'real owned monitor same URL without fragment');
+ assert.equal(monitor.active,false);assert.equal((await read()).replyState.revision,7);
+ await worker(`globalThis.realSelectionSend=chrome.tabs.sendMessage.bind(chrome.tabs);globalThis.cleanedDuringVerify=false;
+ chrome.tabs.sendMessage=async(...args)=>{const receipt=await realSelectionSend(...args);
+ if(args[1]?.action==='selection-verify'&&!cleanedDuringVerify){cleanedDuringVerify=true;holdMonitorCleanup=false;await monitorRun;await closedWatch.tick();}
+ return receipt;};`);
+ delayNextResponse=true;holdNextResource=true;const readinessStarted=Date.now();await click();
+ const loading=await until(()=>worker(`return (await bookmarkOpen.snapshot('${id}')).events.filter(e=>e.stage==='opened'&&e.fresh).at(-1);`),Boolean,'fresh loading bookmark');
+ assert.equal((await worker(`return chrome.tabs.get(${loading.tabId});`)).status,'loading');
+ await worker('await chrome.tabs.update(autoPanel.id,{active:true});');
+ assert.equal((await read()).replyState.revision,7);assert.equal((await view()).red,null);
+ await click();await until(()=>worker(`return (await chrome.tabs.get(${loading.tabId})).active;`),Boolean,'explicit second click returns to same waiting page');
+ const page=await attach(url,true);const accepted=await until(read,b=>b.replyState.revision===8,'automatic fresh bookmark selection r8');await until(view,v=>v.red==='!'&&v.count==='1','automatic red and category count');
+ const resourceProof={tabStatus:(await worker(`return chrome.tabs.get(${loading.tabId});`)).status,readyState:await page('document.readyState'),pendingResponses:pendingResources.size};
+ assert.equal(resourceProof.tabStatus,'loading');assert.equal(resourceProof.readyState,'interactive');assert.ok(resourceProof.pendingResponses>0);
+ await worker('globalThis.manualWhileLoading=null;const run=sessionRefresh.run;sessionRefresh.run=async(...args)=>manualWhileLoading=await run(...args);');
+ await panel('document.querySelector("#refresh-sessions").click()');
+ const manualWhileLoading=await until(()=>worker('return manualWhileLoading;'),Boolean,'manual refresh while resource stays pending');
+ assert.deepEqual([manualWhileLoading.success,manualWhileLoading.failed,manualWhileLoading.skipped],[1,0,0]);assert.equal(manualWhileLoading.cleanup.created,0);
+ assert.equal((await worker(`return chrome.tabs.get(${loading.tabId});`)).status,'loading');
+ checks.push('real refresh-all button validates DOM/nonce/storage on selected loading page, success 1 with no reload or temporary page');
+ for(const res of [...pendingResources])res.end();await until(()=>page('document.readyState'),r=>r==='complete','release fixture resource');
+ checks.push('real unfinished image keeps browser loading while DOM interactive: verified paired completion still reaches r8/red/count without waiting for load');
+ assert.ok(Date.now()-readinessStarted>=8000);checks.push('8-second initial load + temporary tab switch + second explicit bookmark click: same fresh tab resumes, r8/red/count only after readiness');
+ const tabs=await worker(`return (await chrome.tabs.query({})).filter(t=>t.url==='${url}'&&!closedWatch.ownsInactive(t));`);assert.equal(tabs.length,1);const tabId=tabs[0].id;
+ const journal=await worker(`return (await chrome.storage.local.get('sessionBookmarksSelections')).sessionBookmarksSelections;`);assert.equal(journal.length,1);assert.equal(journal[0].trigger,'bookmark-open');assert.deepEqual(journal[0].previousReply,saved);
+ assert.notEqual(tabId,monitor.id);const monitorTrace=await worker('return monitorTrace;');assert.equal(monitorTrace.windows,0);assert.equal(monitorTrace.activations.includes(monitor.id),false);
+ const openDiagnostic=await panel(`(async()=>{const r=await chrome.runtime.sendMessage({channel:'session-bookmarks',action:'collect-diagnostics',payload:{targetId:'${id}',windowId:(await chrome.windows.getCurrent()).id}});return r.diagnostic.bookmarkOpen;})()`);
+ assert.equal(openDiagnostic.events.find(e=>e.stage==='opened').temporaryCount,1);assert.equal(openDiagnostic.events.at(-1).stage,'accepted');
+ assert.equal(await worker('return cleanedDuringVerify;'),true);
+ await worker('await monitorRun;holdMonitorCleanup=false;await closedWatch.tick();chrome.tabs.remove=realRemove;chrome.tabs.sendMessage=realSelectionSend;');
+ assert.equal(await worker(`return (await chrome.tabs.query({})).some(t=>t.id===${monitor.id});`),false);
+ checks.push('real fragment-free closed monitor + fresh bookmark: no temporary activation, r7/r8 red/count, diagnostic accepted; cleanup during verification does not invalidate user source');
+ const diag=await worker(`return await chrome.tabs.sendMessage(${tabId},{channel:'session-bookmarks-diagnostics',action:'read'});`);assert.equal(diag.evidence.messages,8);assert.equal(diag.evidence.completion.actions,false);
+ assert.ok(await page('window.shellMutations')>5);checks.push('unrelated page-shell repaint during real selection prepare/verify does not discard the stable completion');
+ checks.push('real saved-bookmark link -> one fresh canonical tab -> unanchored r7/r8 red/count without settings action');
+ const healthy=await until(()=>worker(`return await chrome.tabs.sendMessage(${tabId},{channel:'session-bookmarks-refresh',action:'rescan',id:'${id}',requestId:'auto-after'});`),r=>r?.initialized===true,'collector synchronization',10000);assert.equal(healthy.storedRevision,8);checks.push('collector receipt converges without an invented predecessor');
+ const markup=key=>`<div data-turn-key="${key}"><div data-talvt-turn-state="complete"><section><h4>You said:</h4><div class="w-full" data-content-search-unit-key="fixture:user">Fixture user</div></section><section><h4 data-conversation-role="assistant">ChatGPT said:</h4><div>Fixture answer</div></section></div></div>`;
+ await page(`document.querySelector('main').innerHTML=${JSON.stringify(markup(old))}`);await worker(`await chrome.tabs.sendMessage(${tabId},{channel:'session-bookmarks-refresh',action:'rescan',id:'${id}',requestId:'replay'});`);await click();
+ assert.equal((await read()).replyState.messageId,'work-'+head+'-assistant');assert.equal((await view()).red,'!');assert.equal((await worker(`return (await chrome.storage.local.get('sessionBookmarksSelections')).sessionBookmarksSelections;`)).length,1);checks.push('reused tab on historical replay gets no new selection intent; confirmed red survives reading');
+ const next='00000005-abcd-4000-8000-123456789abc';await page(`document.querySelector('main').innerHTML=${JSON.stringify(markup(head)+markup(next).replace(/<section><h4 data-conversation-role="assistant">[\s\S]*?<\/section>/,''))}`);
+ await until(read,b=>b.replyState.author==='user','successful next user');await until(view,v=>!v.red&&!v.count,'next user clears markers');checks.push('normal new-user commit clears automatic red/count');
+ await worker(`await chrome.tabs.remove(${tabId});const s=(await repository.dispatch('load')).state;s.bookmarks[0].replyState=${JSON.stringify(saved)};delete s.bookmarks[0].activity;await chrome.storage.local.set({sessionBookmarks:s});globalThis.backgroundCopy=await chrome.tabs.create({url:'${url}',active:false});`);
+ await attach(url);await until(()=>worker(`return chrome.tabs.sendMessage(backgroundCopy.id,{channel:'session-bookmarks-diagnostics',action:'read'}).catch(()=>null);`),d=>d?.collection?.decision?.reason==='missing-user-ancestry','background copy rejected');
+ assert.equal((await read()).replyState.revision,7);assert.equal((await view()).red,null);await click();
+ const backgroundId=await worker('return backgroundCopy.id;');
+ await until(()=>worker(`return (await bookmarkOpen.snapshot('${id}')).events;`),events=>events.at(-1)?.stage==='accepted'&&events.filter(e=>e.stage==='opened').at(-1)?.tabId===backgroundId,'explicit reuse completes');
+ assert.equal((await read()).replyState.revision,8);await until(view,v=>v.red==='!'&&v.count==='1','existing page red/count');checks.push('background creation alone keeps r7; later explicit bookmark click selects that existing user page, r8/red/count without new page');
+ await worker(`await chrome.tabs.remove(backgroundCopy.id);const s=(await repository.dispatch('load')).state;s.bookmarks[0].replyState=${JSON.stringify(saved)};delete s.bookmarks[0].activity;await chrome.storage.local.set({sessionBookmarks:s});`);mode='stop';await click();const busy=await attach(url);await until(()=>busy('document.documentElement.getAttribute("data-workbench-collector")'),Boolean,'busy collector');
+ const busyTabs=await worker(`return (await chrome.tabs.query({})).filter(t=>t.url==='${url}');`);await worker(`await chrome.tabs.sendMessage(${busyTabs[0].id},{channel:'session-bookmarks-refresh',action:'rescan',id:'${id}',requestId:'busy'});`);
+ assert.equal((await read()).replyState.phase,'generating');assert.equal((await view()).red,null);assert.equal((await worker(`return (await chrome.storage.local.get('sessionBookmarksSelections')).sessionBookmarksSelections;`)).length,2);checks.push('fresh page with real Stop control cannot turn old generation into completion');
+ // Same unresolved ancestry response must not reopen a page forever. Mature only
+ // the persisted dueAt; real page receipts keep the actual browser clock.
+ mode='complete';
+ await worker(`const s=(await repository.dispatch('load')).state;s.bookmarks[0].replyState=${JSON.stringify(saved)};delete s.bookmarks[0].activity;await chrome.storage.local.set({sessionBookmarks:s});
+ await chrome.tabs.remove(${busyTabs[0].id});await closedWatch.tabRemoved(${busyTabs[0].id});
+ globalThis.matureMonitor=async()=>{const key=BookmarkClosedWatch.KEY,j=(await chrome.storage.local.get(key))[key];for(const job of j.jobs)job.dueAt=Date.now()-1;await chrome.storage.local.set({[key]:j});Object.assign(closedWatch,BookmarkClosedWatch.createService({browser:chrome,repository:activeRepository,timeoutMs:8000}));await closedWatch.recover();};
+ globalThis.loopTabs=[];const create=chrome.tabs.create.bind(chrome.tabs);chrome.tabs.create=async options=>{const tab=await create(options);loopTabs.push({id:tab.id,active:options.active});return tab;};
+ await matureMonitor();await closedWatch.tick();`);
+ const once=await worker(`return (await chrome.storage.local.get(BookmarkClosedWatch.KEY))[BookmarkClosedWatch.KEY];`);
+ assert.equal(once.jobs.length,1);assert.equal(once.jobs[0].conflict?.count,1);
+ assert.ok(once.jobs[0].dueAt>once.history.at(-1).at+179000);
+ await worker('await matureMonitor();await closedWatch.tick();');
+ const paused=await worker(`return (await chrome.storage.local.get(BookmarkClosedWatch.KEY))[BookmarkClosedWatch.KEY];`);
+ assert.equal(paused.jobs.length,0);assert.equal(paused.leases.length,0);assert.equal(paused.conflicts.find(c=>c.id===id).revision,7);
+ await worker('await matureMonitor();await closedWatch.tick();await matureMonitor();await closedWatch.tick();');
+ const loopTabs=await worker('return loopTabs;');assert.equal(loopTabs.length,2);assert.ok(loopTabs.every(t=>t.active===false));
+ assert.equal(await worker(`return (await chrome.tabs.query({})).filter(t=>loopTabs.some(x=>x.id===t.id)).length;`),0);
+ assert.equal((await read()).replyState.revision,7);checks.push('two real state-conflict collections pause unchanged r7 across worker reconstruction; no third tab and no leftover owned tabs');
+ const incidentId='chatgpt:08880000-c0de-4000-8000-000000000001',incidentURL='https://chatgpt.com/g/g-final-exam/c/'+incidentId.slice(8);
+ const anonymous={author:'assistant',phase:'generating',messageId:null,userMessageId:null,revision:1,observedAt:1793755050121,
+  marker:{schema:1,generation:1,approval:0,documentId:'b8593319-a95b-40ce-b625-94273efbeb41',routeEpoch:1,sequence:1}};
+ await worker(`const s=BookmarkModel.addBookmark(BookmarkModel.createCategory(BookmarkModel.emptyState(),{id:'case',name:'Case'}),{url:'${incidentURL}',title:'Anonymous incident',categoryId:'case'});s.bookmarks[0].replyState=${JSON.stringify(anonymous)};await chrome.storage.local.set({sessionBookmarks:s});globalThis.incidentTab=await chrome.tabs.create({url:'${incidentURL}',active:true});`);
+ const incidentPage=await attach(incidentURL,true);
+ const incidentDiagnostic=await until(()=>worker(`return chrome.tabs.sendMessage(incidentTab.id,{channel:'session-bookmarks-diagnostics',action:'read'}).catch(()=>null);`),d=>d?.collection?.attempt?.blocked===true,'real anonymous generating baseline rejects unanchored completion');
+ assert.equal(incidentDiagnostic.evidence.messages,8);assert.equal(incidentDiagnostic.evidence.completion.actions,false);assert.equal(incidentDiagnostic.collection.decision.reason,'unwitnessed-generation-end');assert.equal((await read()).replyState.revision,1);
+ await until(()=>panel(`!!document.querySelector('[data-bookmark-id="${incidentId}"] .bookmark-link')`),Boolean,'incident panel row');
+ await panel(`document.querySelector('[data-bookmark-id="${incidentId}"] .bookmark-link').click()`);
+ const incidentAccepted=await until(read,b=>b.replyState.revision===2,'existing project route anonymous r1 to paired completion r2');
+ assert.equal(incidentAccepted.replyState.messageId,'work-338a54ac-1337-4a90-bc7a-d4b7266df8dc-assistant');
+ await until(()=>panel(`({red:document.querySelector('[data-bookmark-id="${incidentId}"] .reply-marker')?.textContent,count:document.querySelector('.reply-count')?.textContent})`),v=>v.red==='!'&&v.count==='1','incident red/count');
+ assert.equal((await worker(`return chrome.tabs.query({});`)).filter(t=>t.url===incidentURL).length,1);
+ const incidentReceipt=await until(()=>worker(`return chrome.tabs.sendMessage(incidentTab.id,{channel:'session-bookmarks-refresh',action:'rescan',id:'${incidentId}',requestId:'incident-final'});`),r=>r?.initialized===true,'incident collector converges');assert.equal(incidentReceipt.storedRevision,2);
+ checks.push('exact anonymous r1, eight-node no-actions Work on an existing project route: passive read rejects; actual bookmark click reuses page, r2/red/count and collector acknowledgment');
+ await incidentPage(`document.querySelector('main').insertAdjacentHTML('beforeend',${JSON.stringify(markup(next).replace(/<section><h4 data-conversation-role="assistant">[\s\S]*?<\/section>/,''))})`);
+ await until(read,b=>b.replyState.author==='user','incident next user clears completion');
+ await until(()=>panel(`document.querySelector('[data-bookmark-id="${incidentId}"] .reply-marker')?.textContent||null`),r=>r===null,'incident no red after new user');checks.push('successful next user clears recovered anonymous-state marker');
+ const report={passed:true,version,checks,resourceProof,manualWhileLoading,accepted,healthy,diag,incidentDiagnostic,incidentAccepted,incidentReceipt,openDiagnostic,monitorTrace,monitorId:monitor.id,serviceTimeAdvancedMs:180001,scope:'Explicit saved-bookmark click selects a verified fresh or existing current page; no passive history override.',source:'isolated no-login headless Edge, local synthetic Work DOM, default background throttling; real closed-watch with injected cleanup delay'};
+ await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({passed:true,checks}));return report;
+}
+module.exports={serve,run};

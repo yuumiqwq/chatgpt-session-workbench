@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>客服工作台</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="work-execution.js" defer></script>
+  <script src="model.js" defer></script>
+  <script src="dots.js" defer></script>
+  <script src="dots-guide.js" defer></script>
+  <script src="codex-status.js" defer></script>
+  <script src="diagnostics.js" defer></script>
+  <script src="panel-diagnostics.js" defer></script>
+  <script src="navigation.js" defer></script>
+  <script src="preferences.js" defer></script>
+  <script src="statistics.js" defer></script>
+  <script src="onboarding.js" defer></script>
+  <script src="quick-button.js" defer></script>
+  <script src="tutorial.js" defer></script>
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 8 4 4-4 4m7 0h5"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="5" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="12" cy="12" r="3"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/></g></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 3 3-1 3 1 4-3v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  </svg>
+  <div class="tools">
+    <div class="search-row">
+      <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索收藏" aria-label="搜索收藏标题" maxlength="200" autocomplete="off"></label>
+      <button id="settings-toggle" class="icon-button" aria-label="设置" title="设置"><svg class="icon"><use href="#i-settings"/></svg></button>
+    </div>
+    <div class="add-actions">
+      <button id="add-current" class="primary" disabled>收藏当前对话</button>
+      <button id="add-codex" disabled>添加 Codex</button>
+      <button id="add-dots" hidden disabled><span id="add-dots-label">添加 Dots</span></button>
+    </div>
+  </div>
+  <nav class="categories" aria-label="收藏类别">
+    <div class="section-label"><span>类别</span>
+      <div class="category-filters" aria-label="收藏筛选"><button id="filter-all" class="filter-button" aria-pressed="true">全部</button><button id="filter-unfiled" class="filter-button" aria-pressed="false">未分类</button><button id="filter-removed" class="filter-button" aria-pressed="false">已移除</button></div>
+      <button id="new-category" class="icon-button" aria-label="新建类别" title="新建类别" disabled><svg class="icon"><use href="#i-plus"/></svg></button>
+    </div>
+    <div id="category-list"></div>
+  </nav>
+  <main>
+    <div class="list-heading"><h2 id="list-title">全部收藏</h2><span id="list-count" class="count">0</span><button id="open-dots" hidden disabled title="打开 Dots" aria-label="打开 Dots"><span>Dots</span><span id="dots-unread" hidden aria-hidden="true"></span></button><button id="new-chat" class="icon-button" aria-label="新建会话" title="新建会话" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <div id="bookmark-list" class="bookmark-list"></div>
+    <div id="empty" class="empty"><svg class="empty-icon"><use href="#i-bookmark"/></svg><p id="empty-text">还没有收藏</p></div>
+  </main>
+  <footer><p id="status" role="status" aria-live="polite"></p></footer>
+  <div id="category-menu" class="menu" popover aria-label="类别操作">
+    <button id="category-rename">重命名</button><button id="category-delete" class="danger">删除</button>
+  </div>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <h2 id="settings-title">设置</h2>
+    <div class="settings-actions"><button id="statistics-button">今日统计</button><button id="tutorial-button">新手教程</button><div class="backup-actions"><button id="export-button">导出备份</button><button id="import-button">导入备份</button></div><button id="copy-diagnostics">复制状态诊断</button></div>
+    <div class="session-refresh"><button id="refresh-sessions">刷新全部已收藏会话</button></div>
+    <p id="refresh-status" role="status" aria-live="polite"></p>
+    <label class="settings-switch"><span>打开标签页时自动放入分组</span><input id="auto-group" type="checkbox" role="switch" checked></label>
+    <label class="settings-switch"><span>此账户是pro计划</span><input id="dots-pro" type="checkbox"></label>
+    <div class="dialog-actions"><span class="spacer"></span><button id="settings-close">关闭</button></div>
+  </dialog>
+  <dialog id="statistics" aria-labelledby="statistics-title">
+    <h2 id="statistics-title">今日统计</h2>
+    <p id="statistics-range" hidden></p>
+    <p id="statistics-unavailable" hidden>暂无完整统计</p>
+    <dl id="statistics-values" class="statistics-values" aria-live="polite" hidden><div><dt>消息</dt><dd id="statistics-messages">—</dd></div><div><dt>字数</dt><dd id="statistics-characters">—</dd></div></dl>
+    <div class="dialog-actions"><span class="spacer"></span><button id="statistics-close">关闭</button></div>
+  </dialog>
+  <div id="project-menu" class="menu" popover aria-label="项目操作"><button id="project-rename">重命名</button><button id="project-dissolve">解散项目</button></div>
+  <input id="import-file" type="file" accept="application/json,.json" hidden>
+  <dialog id="codex-connector" aria-labelledby="codex-connector-title" aria-describedby="codex-connector-help">
+    <h2 id="codex-connector-title">安装 Codex 连接器</h2>
+    <div id="codex-connector-help" class="confirmation">
+      <p id="codex-connector-intro">尚未连接 Codex 连接器。请在这台 Windows 电脑上安装并运行一次 Codex，然后下载并打开连接器安装程序。</p>
+      <p>请保留下载文件名，等待“安装完成”后点击“重新检测”。连接器用于读取本机 Codex 会话列表与回复状态，只需安装一次。</p>
+    </div>
+    <p id="codex-connector-status" class="error" role="status" aria-live="polite"></p>
+    <div class="dialog-actions"><button id="codex-connector-close" type="button">关闭</button><span class="spacer"></span><button id="codex-connector-retry" type="button">重新检测</button><a id="codex-connector-download" class="button primary">下载连接器</a></div>
+  </dialog>
+  <dialog id="editor" aria-labelledby="dialog-title">
+    <form id="editor-form">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-fields"></div>
+      <p id="dialog-error" class="error" role="alert"></p>
+      <div class="dialog-actions"><button id="delete-button" class="danger" type="button" hidden>移除</button><span class="spacer"></span><button id="cancel-button" type="button">取消</button><button id="save-button" class="primary" type="submit">保存</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
