@@ -323,7 +323,8 @@
               activityRevision:c.activityRevision,activityInstance:typeof c.activityInstance==='string'?c.activityInstance:null,at:c.at,reason:'state-conflict-paused',
               ...(c.successorRecovery===true?{successorRecovery:true}:{}),
               ...(c.userCompletionRecovery===true?{userCompletionRecovery:true}:{}),
-              ...(c.activityGapRecovery===true?{activityGapRecovery:true}:{})}));
+              ...(c.activityGapRecovery===true?{activityGapRecovery:true}:{}),
+              ...(c.supplementalCompletionRecovery===true?{supplementalCompletionRecovery:true}:{})}));
           state.confirmations=(Array.isArray(stored.confirmations)?stored.confirmations:[]).filter(c=>validId(c?.id)&&c.source&&Number.isInteger(c.source.tabId)&&pageId(c.source.url)===c.id).slice(-128);
           state.live = (Array.isArray(stored.live) ? stored.live : []).filter(t => validId(t?.id) && Number.isInteger(t.tabId))
             .map(t => ({ tabId: t.tabId, id: t.id, ...(typeof t.adoptedMarker === 'string' ? { adoptedMarker: t.adoptedMarker } : {}) }));
@@ -350,7 +351,8 @@
           }
         }
         let tabs = await queryTabs();
-        const priorConflicts = (state.conflicts || []).filter(c=>c.activityRevision>0 && (!c.successorRecovery || !c.userCompletionRecovery || !c.activityGapRecovery));
+        const priorConflicts = (state.conflicts || []).filter(c=>!c.supplementalCompletionRecovery ||
+          c.activityRevision>0 && (!c.successorRecovery || !c.userCompletionRecovery || !c.activityGapRecovery));
         const bookmarks = state.jobs.length || state.live.length || state.pendingCloses?.length || priorConflicts.length ? await load() : [];
         for (const lease of [...state.leases]) {
           if (lease.tabId === null) {
@@ -365,6 +367,8 @@
           const bookmark = bookmarks.find(b=>b.id===conflict.id);
           const recoverable = !conflict.successorRecovery && M.recoverableBoundActivity(bookmark?.activity,bookmark?.replyState) ||
             !conflict.userCompletionRecovery && M.recoverableWorkUserActivity(bookmark?.activity,bookmark?.replyState) ||
+            !conflict.supplementalCompletionRecovery && (M.recoverableWorkSupplementalActivity(bookmark?.activity,bookmark?.replyState) ||
+              !bookmark?.activity && generating(bookmark?.replyState) && M.workSupplementalReply(bookmark.replyState)) ||
             !conflict.activityGapRecovery && M.recoverableWorkActivityGap(bookmark?.activity,bookmark?.replyState);
           if (!sameConflict(conflict,conflictIdentity(bookmark)) || !recoverable) continue;
           // A previous version paused this exact state before the closed
@@ -792,7 +796,7 @@
               const count=sameConflict(job.conflict,baseline)?job.conflict.count+1:1;
               job.conflict={...baseline,count};
               if(count>=2){
-                state.conflicts=[...(state.conflicts||[]).filter(c=>c.id!==job.id),{id:job.id,...baseline,at:now(),reason:'state-conflict-paused',successorRecovery:true,userCompletionRecovery:true,activityGapRecovery:true}].slice(-128);
+                state.conflicts=[...(state.conflicts||[]).filter(c=>c.id!==job.id),{id:job.id,...baseline,at:now(),reason:'state-conflict-paused',successorRecovery:true,userCompletionRecovery:true,activityGapRecovery:true,supplementalCompletionRecovery:true}].slice(-128);
                 record(job.id,'state-conflict-paused',{attempts:job.attempts});job.canceled=true;
               }
             }

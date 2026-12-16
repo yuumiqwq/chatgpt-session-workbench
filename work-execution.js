@@ -29,9 +29,10 @@
   function normalize(value){
     if(value?.adapter!=='work-execution-v1'||!/^chatgpt:[0-9a-f-]{36}$/.test(value.route||'')||!uuid(value.turnId)||
         !uuid(value.messageId)||!uuid(value.exchangeId)||!/^work-[0-9a-f-]{36}-user$/.test(value.userMessageId||''))return null;
-    if(!uuid(value.userMessageId.slice(5,-5))||value.userMessageId==='work-'+value.turnId+'-user')return null;
+    if(!uuid(value.userMessageId.slice(5,-5))||value.userMessageId==='work-'+value.turnId+'-user'||
+        value.workingId!=null&&!uuid(value.workingId))return null;
     return {adapter:'work-execution-v1',route:value.route,turnId:value.turnId,messageId:value.messageId,
-      userMessageId:value.userMessageId,exchangeId:value.exchangeId};
+      userMessageId:value.userMessageId,exchangeId:value.exchangeId,...(value.workingId?{workingId:value.workingId}:{})};
   }
   function matches(proof,pair){
     return !!normalize(proof)&&pair?.phase==='complete'&&pair.author==='assistant'&&pair.turnId===proof.turnId&&
@@ -45,8 +46,12 @@
     if(nodes.size!==view.messages.length)return null;
     const final=nodes.get(view.current),a=nodes.get(pair.turnId),b=nodes.get(user);
     if(!final?.complete||final.role!=='assistant'||final.id!==pair.realMessageId||a?.role!=='user'||b?.role!=='user'||
-        !final.exchange||a.exchange!==final.exchange||b.exchange!==final.exchange||
-        [a,b,final].some(m=>m.working&&m.working!==final.exchange))return null;
+        !final.exchange||b.exchange!==final.exchange)return null;
+    // An in-flight follow-up can start another exchange within the original
+    // rendered working turn. All retained members must carry that explicit
+    // working identity, and the saved user's suffix must own the final exchange.
+    const working=uuid(final.working),grouped=working&&working!==final.exchange&&a.exchange===working&&a.working===working;
+    if(!grouped&&(a.exchange!==final.exchange||[a,b,final].some(m=>m.working&&m.working!==final.exchange)))return null;
     const positions=new Map(view.messages.map((m,i)=>[m.id,i])),start=positions.get(a.id),last=positions.get(final.id);
     if(!(start<positions.get(b.id)&&positions.get(b.id)<last)||last!==view.messages.length-1)return null;
     const execution=view.messages.slice(start);
@@ -55,9 +60,12 @@
     // retained member of this ordered execution must agree on its identity.
     // Validate known parent edges, without inventing the omitted nodes.
     if(execution.filter(m=>m.role==='user').at(-1)?.id!==user||execution.some(m=>
-        !['user','assistant','tool'].includes(m.role)||m.exchange!==final.exchange||m.working&&m.working!==final.exchange||
+        !['user','assistant','tool'].includes(m.role)||
+        (grouped ? m.working!==working||!uuid(m.exchange)||positions.get(m.id)>=positions.get(b.id)&&m.exchange!==final.exchange :
+          m.exchange!==final.exchange||m.working&&m.working!==final.exchange)||
         positions.has(m.parent)&&(positions.get(m.parent)>=positions.get(m.id)||m.id!==a.id&&positions.get(m.parent)<start)))return null;
-    const proof=normalize({adapter:'work-execution-v1',route:view.route,turnId:a.id,messageId:final.id,userMessageId,exchangeId:final.exchange});
+    const proof=normalize({adapter:'work-execution-v1',route:view.route,turnId:a.id,messageId:final.id,userMessageId,exchangeId:final.exchange,
+      ...(grouped?{workingId:working}:{})});
     return matches(proof,pair)?proof:null;
   }
   // A freshly loaded independent page can verify the already accepted final

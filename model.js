@@ -468,6 +468,18 @@
       (!activity.messageId || activity.messageId === answer) &&
       !history.retiredMessageIds?.some(id => id === history.messageId || id === answer));
   }
+  function recoverableWorkSupplementalActivity(activity, history) {
+    if (recoverableWorkUserActivity(activity,history)) return true;
+    return history?.author==='assistant' && ['generating','complete'].includes(history.phase) &&
+      history.userMessageId && history.messageId===history.userMessageId.replace(/-user$/, '-assistant') &&
+      recoverableWorkUserActivity(activity,{...history,author:'user',phase:'complete',messageId:history.userMessageId});
+  }
+  function workSupplementalReply(history) {
+    return Boolean(history && new RegExp('^work-' + UUID + '-user$', 'i').test(history.userMessageId||'') &&
+      (history.author==='user' && history.phase==='complete' && history.messageId===history.userMessageId ||
+        history.author==='assistant' && ['generating','complete'].includes(history.phase) && history.messageId===history.userMessageId.replace(/-user$/, '-assistant')) &&
+      !history.retiredMessageIds?.some(id=>id===history.userMessageId||id===history.messageId));
+  }
   function sessionReceiptMatches(bookmark, receipt) {
     const history=bookmark?.replyState;
     return Boolean(bookmark && receipt?.initialized===true && receipt.storedRevision===(history?.revision||0) &&
@@ -515,7 +527,11 @@
       if (input.replacementSource) {
         const saved = bookmark.replyState, source = input.replacementSource;
         const successor = source.successor === true;
-        const userCompletion = successor && recoverableWorkUserActivity(activity,saved) && input.userMessageId === saved.userMessageId;
+        const execution = input.workExecution && (typeof module!=='undefined'&&module.exports?require('./work-execution.js'):root.BookmarkWorkExecution)?.normalize(input.workExecution);
+        const supplemental = successor && recoverableWorkSupplementalActivity(activity,saved) && execution &&
+          execution.route===bookmark.id && execution.messageId===input.messageId && execution.userMessageId===saved.userMessageId &&
+          execution.userMessageId===input.userMessageId && JSON.stringify(execution)===JSON.stringify(source.workExecution);
+        const userCompletion = successor && recoverableWorkUserActivity(activity,saved) && input.userMessageId === saved.userMessageId || supplemental;
         const activityGap = successor && recoverableWorkActivityGap(activity,saved) && source.activityTurnId === activity.messageId.slice(5,-10);
         const eligible = successor ? (recoverableBoundActivity(activity,saved) || activityGap || userCompletion) &&
           (activity.source.tabId === input.sourceTabId || sameActivity(activity,source.departedActivity)) :
@@ -525,14 +541,17 @@
           return {accepted:false, current:bookmark, reason:'activity-stale-source'};
         const sameDocument = source.documentId === activity.source.documentId;
         if (sameDocument !== (source.browserDocumentId === activity.source.browserDocumentId) ||
-            sameDocument && (!successor || userCompletion || activity.source.tabId !== input.sourceTabId || evidence?.routeEpoch !== activity.source.routeEpoch))
+            sameDocument && (!successor || activity.source.tabId !== input.sourceTabId || evidence?.routeEpoch !== activity.source.routeEpoch ||
+              userCompletion && (saved.marker?.documentId!==source.documentId || saved.marker.routeEpoch!==evidence.routeEpoch)))
           return {accepted:false, current:bookmark, reason:'activity-stale-source'};
         if (successor) {
-          const pair = input.author === 'assistant' && input.phase === 'complete' &&
-            new RegExp('^work-' + UUID + '-assistant$', 'i').test(input.messageId || '') &&
-            input.userMessageId === input.messageId.replace(/-assistant$/, '-user') && input.messageId !== saved.messageId;
+          const pair = input.author === 'assistant' && input.phase === 'complete' && input.messageId !== saved.messageId &&
+            (supplemental || !input.workExecution && new RegExp('^work-' + UUID + '-assistant$', 'i').test(input.messageId || '') &&
+              input.userMessageId === input.messageId.replace(/-assistant$/, '-user'));
           if (!pair || evidence?.documentId !== source.documentId) return {accepted:false,current:bookmark,reason:'unproven-message-order'};
-          const result = reduceReply(saved, {...input,userMessageIds:[saved.userMessageId,input.userMessageId]}, true);
+          const association = supplemental ? {prior:saved,precedingMessageIds:[saved.messageId],evidence:{...evidence,
+            ...(saved.marker?{basis:{generation:saved.marker.generation,approval:saved.marker.approval}}:{})}} : {};
+          const result = reduceReply(saved, {...input,...association,userMessageIds:[saved.userMessageId,input.userMessageId]}, true);
           if (!result.accepted) return {...result,current:bookmark};
           const current = {...bookmark,replyState:result.current};
           if (activityGap && activity.messageId !== input.messageId) current.replyState = {...result.current,
@@ -546,6 +565,18 @@
         const current = {...bookmark, replyState:{...saved, revision:saved.revision+1}};
         delete current.activity;
         return {accepted:true, current, reason:'accepted'};
+      }
+      if (input.executionSource) {
+        const saved=bookmark.replyState,source=input.executionSource;
+        const execution=(typeof module!=='undefined'&&module.exports?require('./work-execution.js'):root.BookmarkWorkExecution)?.normalize(input.workExecution);
+        if (activity || !workSupplementalReply(saved) || saved.author!=='assistant' || !execution ||
+            execution.route!==bookmark.id || execution.messageId!==input.messageId || execution.userMessageId!==saved.userMessageId ||
+            input.userMessageId!==saved.userMessageId || input.author!=='assistant' || input.phase!=='complete' ||
+            JSON.stringify(execution)!==JSON.stringify(source.proof) || JSON.stringify(source.basis)!==JSON.stringify(saved))
+          return {accepted:false,current:bookmark,reason:'unproven-message-order'};
+        const result=reduceReply(saved,{...input,prior:saved,precedingMessageIds:[saved.messageId],userMessageIds:[saved.userMessageId],
+          evidence:{...evidence,...(saved.marker?{basis:{generation:saved.marker.generation,approval:saved.marker.approval}}:{})}},true);
+        return {...result,current:result.accepted?{...bookmark,replyState:result.current}:bookmark};
       }
       const oldUser=proof && `work-${proof.predecessorTurnId}-user`;
       const retire=activity && ['running','unresolved'].includes(activity.phase) && activity.messageId && evidence &&
@@ -805,7 +836,7 @@
     return [...state.categories];
   }
   const api = { VERSION, REMOVED, emptyState, demoState, demoLink, isConversation, label, normalizeURL, normalizeDotsURL, isDotsPage, normalizeDotsBinding, normalizeArchive, mergeArchive, normalizeState, addBookmark, updateBookmark, moveBookmark, removeBookmark, createCategory, reorderCategory, renameCategory, deleteCategory, createProject, joinProject, renameProject, dissolveProject, detachBookmark, mergeImport, sortedBookmarks, sortedCategories, conversationActivity, normalizeReplyState, observeReply, awaitingReply, awaitingPermission, replyCounts };
-  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkActivityGap, recoverableWorkUserActivity, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
+  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkActivityGap, recoverableWorkUserActivity, recoverableWorkSupplementalActivity, workSupplementalReply, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BookmarkModel = Object.freeze(api);
 })(globalThis);

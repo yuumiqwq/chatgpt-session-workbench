@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.72';
+  const BACKGROUND_VERSION = '0.4.73';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -306,13 +306,14 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         };
         const boundActivity=boundWork?executionBasis.activity:null;
         let terminalView=null;
-        let replacementSuccessor=false, replacementUserCompletion=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
+        let replacementSuccessor=false, replacementUserCompletion=false, replacementSupplemental=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
         if (replacement) {
           const activity = executionBasis.activity, saved = executionBasis.current;
           replacementSuccessor = Boolean(saved && p.head?.messageId !== saved.messageId);
-          replacementUserCompletion = BookmarkModel.recoverableWorkUserActivity(activity,saved) && p.head?.userMessageId === saved.userMessageId;
+          replacementUserCompletion = BookmarkModel.recoverableWorkUserActivity(activity,saved);
+          replacementSupplemental = p.head?.userMessageId!==saved?.userMessageId && BookmarkModel.recoverableWorkSupplementalActivity(activity,saved);
           replacementActivityGap = BookmarkModel.recoverableWorkActivityGap(activity,saved);
-          const eligible = replacementSuccessor ? BookmarkModel.recoverableBoundActivity(activity,saved) || replacementActivityGap || replacementUserCompletion :
+          const eligible = replacementSuccessor ? BookmarkModel.recoverableBoundActivity(activity,saved) || replacementActivityGap || replacementUserCompletion || replacementSupplemental :
             BookmarkModel.replacedUnboundActivity(activity,saved,sender.tab.id,message.documentId);
           if (!executionBasis.bookmarked || !message.documentId || !sender.documentId || !eligible ||
               !BookmarkModel.sameActivity(activity,p.basis) || p.baseRevision !== saved.revision ||
@@ -322,7 +323,8 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           recoveryInSameDocument = activity.source.documentId === message.documentId;
           recoveryFromDepartedTab = activity.source.tabId !== sender.tab.id;
           if (recoveryInSameDocument !== (activity.source.browserDocumentId === sender.documentId) ||
-              recoveryInSameDocument && (!replacementSuccessor || replacementUserCompletion || recoveryFromDepartedTab || activity.source.routeEpoch !== message.routeEpoch) ||
+              recoveryInSameDocument && (!replacementSuccessor || recoveryFromDepartedTab || activity.source.routeEpoch !== message.routeEpoch ||
+                replacementUserCompletion && (saved.marker?.documentId!==message.documentId || saved.marker.routeEpoch!==message.routeEpoch)) ||
               recoveryFromDepartedTab && message.routeEpoch !== 1)
             return {accepted:false,reason:'activity-stale-source'};
         }
@@ -334,7 +336,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
               source.routeEpoch!==message.routeEpoch || marker?.documentId!==message.documentId || marker.routeEpoch!==message.routeEpoch ||
               !Number.isSafeInteger(p.sequence) || p.sequence<=source.sequence) return {accepted:false,reason:'activity-stale-source'};
         }
-        let executionPair=null;
+        let executionPair=null,executionFloor=0,executionAssociation=null;
         let authorized = false;
         let activityCurrentGuard = false;
         let requireSoleChat = replacement;
@@ -367,7 +369,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           try {
             const receipt = await Promise.race([chrome.tabs.sendMessage(sender.tab.id,
               { channel: 'session-bookmarks-refresh', action: 'health', requestId,viewEpoch:permissionViewEpoch,verifyActivity:message.action==='activity-observe',
-                verifyExecution:message.action==='work-execution-check'||Boolean(p.workExecution),
+                verifyExecution:message.action==='work-execution-check'||Boolean(p.workExecution)||replacementSupplemental,
                 ...(boundWork?{verifyBoundWork:true}:{}),
                 ...(replacement?{verifyReplacement:recoveryInSameDocument?'same-document':recoveryFromDepartedTab?'departed':true}:{}),
                 ...(message.action==='reply-observe' && p.activitySuccessor?{verifySuccessor:p.activitySuccessor}:{}) }),
@@ -387,8 +389,13 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
               // Outstanding or conflicting history takes precedence over a completed
               // pair that might still belong to a previous viewport.
               if (view) {
-                const answer = BookmarkWorkExecution.terminalTurn(view,head.turnId);
+                const supplemental = replacementSupplemental && BookmarkWorkExecution.completion(view,receipt.executionPair,executionBasis.current.userMessageId) || null;
+                // A different rendered user can be a normal later turn. Only
+                // a verified execution association selects supplemental recovery.
+                const answer = supplemental ? supplemental.messageId : BookmarkWorkExecution.terminalTurn(view,head.turnId);
                 if (view.route !== link.id || !answer || head.realMessageId && head.realMessageId !== answer ||
+                    supplemental && supplemental.turnId !== head.turnId ||
+                    terminalView && JSON.stringify(terminalView.workExecution||null)!==JSON.stringify(supplemental) ||
                     !Number.isSafeInteger(view.sequence) || view.sequence < 1 ||
                     !Number.isSafeInteger(view.requestedAt) || view.requestedAt < historyFloor || view.requestedAt > Date.now() ||
                     terminalView && (terminalView.sequence !== view.sequence || terminalView.answer !== answer)) throw Error('history-mismatch');
@@ -401,7 +408,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
                   // successor even when pagination omits the saved user's row.
                   const newer = recoveryFromDepartedTab && prior===-1 && Number.isSafeInteger(userCreatedAt) &&
                     userCreatedAt > executionBasis.current.observedAt && userCreatedAt <= view.requestedAt;
-                  if (replacementUserCompletion ? prior !== current : !newer && (prior < 0 || prior >= current || view.messages[prior].role!=='user'))
+                  if (replacementUserCompletion || supplemental ? !supplemental && prior !== current : !newer && (prior < 0 || prior >= current || view.messages[prior].role!=='user'))
                     throw Error('history-mismatch');
                   // A missed history write can leave the execution between the
                   // saved reply and the latest turn. Prove that execution's
@@ -415,7 +422,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
                   const earlier = new Set(view.messages.slice(0,current).filter(item=>item.role==='user').map(item=>item.id));
                   if (head.historicalProgress?.some(key=>!earlier.has(key))) throw Error('history-mismatch');
                 }
-                terminalView = {sequence:view.sequence,answer};
+                terminalView = {sequence:view.sequence,answer,...(supplemental?{workExecution:supplemental}:{})};
               } else if (replacementSuccessor || requested !== false || terminalView || !head.atEnd) throw Error('no-fresh-history');
             }
             if (boundWork) {
@@ -431,6 +438,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             }
             if(message.action==='work-execution-check'||p.workExecution){
               executionPair=receipt.executionPair;
+              executionFloor=Math.floor(Math.max(receipt.documentStartedAt||0,executionBasis.current?.observedAt||0));
               if(!executionPair||executionBasis?.activity)throw Error('reply-route-changed');
               if(p.workExecution){
                 const proof=BookmarkWorkExecution.normalize(p.workExecution);
@@ -438,8 +446,12 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
                     p.phase!=='complete'||p.author!=='assistant'||!BookmarkWorkExecution.matches(proof,executionPair))throw Error('reply-route-changed');
                 const persisted=executionBasis.current?.workExecution;
                 if(JSON.stringify(proof)!==JSON.stringify(persisted)){
-                  const live=BookmarkWorkExecution.completion(await executionSnapshot(),executionPair,executionBasis.current?.userMessageId);
+                  const assistant=executionBasis.current?.author==='assistant',view=await executionSnapshot(assistant);
+                  if(assistant&&(!BookmarkModel.workSupplementalReply(executionBasis.current)||!Number.isSafeInteger(view?.requestedAt)||
+                      view.requestedAt<executionFloor||view.requestedAt>Date.now()))throw Error('history-mismatch');
+                  const live=BookmarkWorkExecution.completion(view,executionPair,executionBasis.current?.userMessageId);
                   if(JSON.stringify(live)!==JSON.stringify(proof))throw Error('reply-route-changed');
+                  if(assistant)executionAssociation={basis:executionBasis.current,proof};
                 }
               }
             }
@@ -477,13 +489,16 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         await authorizeReply();
         if (replacement) {
           const saved = executionBasis.current;
-          const reply = replacementSuccessor ? { author:'assistant',phase:'complete', messageId:p.head.messageId,
-            userMessageId:p.head.userMessageId, observedAt:Date.now(), evidence:{schema:1,documentId:message.documentId,
+          const workExecution = terminalView?.workExecution;
+          const reply = replacementSuccessor ? { author:'assistant',phase:'complete', messageId:workExecution?.messageId||p.head.messageId,
+            userMessageId:workExecution?.userMessageId||p.head.userMessageId, observedAt:Date.now(), evidence:{schema:1,documentId:message.documentId,
               routeEpoch:message.routeEpoch,sequence:p.sequence} } : saved;
           const result = await openedArchive.dispatch('reply-observe',{id:link.id,sourceTabId:sender.tab.id,
             author:reply.author,phase:reply.phase,messageId:reply.messageId,userMessageId:reply.userMessageId,
+            ...(workExecution?{workExecution}:{}),
             ...(replacementSuccessor?{observedAt:reply.observedAt,evidence:reply.evidence}:{}), baseRevision:p.baseRevision,activityBasis:p.basis,
             replacementSource:{documentId:message.documentId,browserDocumentId:sender.documentId,successor:replacementSuccessor,departedActivity,
+              ...(workExecution?{workExecution}:{}),
               ...(replacementActivityGap?{activityTurnId:executionBasis.activity.messageId.slice(5,-10)}:{})}},
             undefined,authorizeReply);
           await closedWatch.observed(sender.tab.id,link.id,result);
@@ -499,8 +514,10 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           return {...result,completionSource:terminalView.source};
         }
         if(message.action==='work-execution-check'){
-          if(!executionBasis.bookmarked||executionBasis.activity||executionBasis.current?.author!=='user')return {proof:null};
-          const proof=BookmarkWorkExecution.completion(await executionSnapshot(),executionPair,executionBasis.current.userMessageId);
+          if(!executionBasis.bookmarked||executionBasis.activity||!BookmarkModel.workSupplementalReply(executionBasis.current))return {proof:null};
+          const assistant=executionBasis.current.author==='assistant',view=await executionSnapshot(assistant);
+          if(assistant&&(!Number.isSafeInteger(view?.requestedAt)||view.requestedAt<executionFloor||view.requestedAt>Date.now()))return {proof:null};
+          const proof=BookmarkWorkExecution.completion(view,executionPair,executionBasis.current.userMessageId);
           await authorizeReply();
           return {proof,revision:executionBasis.revision};
         }
@@ -558,6 +575,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         const result = await openedArchive.dispatch(message.action, { id: link.id, sourceTabId: sender.tab.id, author: p.author, phase: p.phase,
           messageId: p.messageId, userMessageId: p.userMessageId, userMessageIds: p.userMessageIds,
           workExecution:p.workExecution?BookmarkWorkExecution.normalize(p.workExecution):undefined,
+          ...(executionAssociation?{executionSource:executionAssociation}:{}),
           precedingMessageIds: p.precedingMessageIds,
           activityBasis:p.activityBasis,activitySuccessor,
           evidence: BookmarkModel.normalizeEvidence(p.evidence,{documentId:message.documentId,routeEpoch:message.routeEpoch}),

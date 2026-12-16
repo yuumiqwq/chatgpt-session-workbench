@@ -5,7 +5,7 @@
     const expectedURL = globalThis.__workbenchRecoveryURL; delete globalThis.__workbenchRecoveryURL;
     if (location.href !== expectedURL) return;
   }
-  const VERSION = '0.4.72';
+  const VERSION = '0.4.73';
   const L = globalThis.BookmarkLibraries;
   const storageChanged = (changes, ...names) => L?.collectionChanged(changes, names) ?? names.some(name => Boolean(changes[name]));
   if (globalThis.__workbenchReceiver?.version === VERSION) {
@@ -517,7 +517,7 @@
     });
     function executionCompletion(observed,nodes){
       const W=globalThis.BookmarkWorkExecution;
-      if(!W||storedActivity||observed.author!=='assistant'||observed.phase!=='complete'||storedReply?.author!=='user'&&!storedReply?.workExecution)return;
+      if(!W||storedActivity||observed.author!=='assistant'||observed.phase!=='complete'||!BookmarkModel.workSupplementalReply(storedReply)&&!storedReply?.workExecution)return;
       const pair=D.executionPair(document,nodes);if(!pair)return;
       const proof=storedReply?.workExecution||executionProof?.revision===storedRevision&&executionProof.proof;
       if(proof?.route===route&&proof.userMessageId===storedReply?.userMessageId&&W.matches(proof,pair)){
@@ -525,7 +525,7 @@
           userMessageIds:[...new Set([...observed.userMessageIds,proof.userMessageId])],workExecution:proof});
         return;
       }
-      if(storedReply?.author!=='user'||storedReply.userMessageId===observed.userMessageId||!checked||!enabled||
+      if(!BookmarkModel.workSupplementalReply(storedReply)||storedReply.userMessageId===observed.userMessageId||!checked||!enabled||
           executionRequest||Date.now()<executionRetryAt||pendingSend)return;
       const id=route,revision=storedRevision,ticket=epoch;
       executionRetryAt=Date.now()+5000;
@@ -601,7 +601,8 @@
     }
     function liveReplacementHead(entries = D.messages(document), mode) {
       const closedCollector = mode==='departed' && document.hidden && !refreshClaimed;
-      if (suspended || mode!=='same-document' && healthEpoch !== 1 || document.readyState !== 'complete' || pendingSend || localSend ||
+      const completedLocalSend = mode==='same-document' && localSend?.user===storedReply?.userMessageId;
+      if (suspended || mode!=='same-document' && healthEpoch !== 1 || document.readyState !== 'complete' || pendingSend || localSend && !completedLocalSend ||
           refreshOwned && !closedCollector || !ownsComposer(D.composerActivity(document,entries))) return null;
       const head = D.replacementHead(document,route,entries,mode==='departed');
       return head && {...head, domRevision:activityDOMRevision};
@@ -610,8 +611,8 @@
       if (observed?.author!=='assistant' || observed.phase!=='complete' || sameReply(observed,storedReply) === successor ||
           checking || sending || activitySending || replacementCheck?.pending) return;
       const sameDocument = storedActivity?.source.documentId === documentId;
-      const userCompletion = successor && !sameDocument && BookmarkModel.recoverableWorkUserActivity(storedActivity,storedReply) &&
-        observed.userMessageId === storedReply.userMessageId;
+      const userCompletion = successor && (BookmarkModel.recoverableWorkUserActivity(storedActivity,storedReply) && observed.userMessageId===storedReply.userMessageId ||
+        observed.userMessageId!==storedReply?.userMessageId && BookmarkModel.recoverableWorkSupplementalActivity(storedActivity,storedReply) && D.executionPair(document,entries));
       const eligible = successor ? BookmarkModel.recoverableBoundActivity(storedActivity,storedReply) ||
         BookmarkModel.recoverableWorkActivityGap(storedActivity,storedReply) || userCompletion :
         BookmarkModel.replacedUnboundActivity(storedActivity,storedReply,collectorTabId,documentId);
@@ -635,7 +636,10 @@
             // Advance the replay guard only after the worker has proved the
             // newer head and committed it. A later submit still owns the DOM.
             const live = successor && liveReplacementHead(undefined,mode);
-            if (live?.messageId===head.messageId && sameReply(result.current,observed) && storedRevision<=result.revision) {
+            const execution = result.current?.workExecution;
+            const matches = sameReply(result.current,observed) || execution && globalThis.BookmarkWorkExecution?.matches(execution,D.executionPair(document));
+            if (live?.messageId===head.messageId && matches && storedRevision<=result.revision) {
+              if (execution && localSend?.user===execution.userMessageId) localSend=null;
               userHeads.set(route,head.userMessageId);
               knownUsers.add(`${route}:${head.userMessageId}`);
               acknowledgedMarker = result.current.marker;
@@ -1336,7 +1340,7 @@
       // A fresh document cannot own the previous collector's unbound run. Once
       // the ordinary observation is rejected, verify this user's terminal
       // answer against fresh history instead of waiting for a bookmark click.
-      if (attempt.blocked && attempt.reason==='activity-instance-required') recoverWorkHead(observed,entries,true);
+      if (attempt.blocked && ['activity-instance-required','retired-identity'].includes(attempt.reason)) recoverWorkHead(observed,entries,true);
       if(successor && attempt.successorRetryAt){
         if(now<attempt.successorRetryAt)return;
         Object.assign(attempt,{tries:0,revision:null,transportRevision:null,blocked:false,sequence:null,observedAt:now,successorRetryAt:null});
