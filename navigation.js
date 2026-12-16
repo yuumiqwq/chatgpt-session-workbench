@@ -184,7 +184,7 @@
       return pending.get(link.id);
     };
   }
-  function createPanelContext(browser, { onCreated, onReady, isVisible = () => true } = {}) {
+  function createPanelContext(browser, { onCreated, onReady, isVisible = () => true, getLibraryRevision } = {}) {
     let port = null;
     let categoryId = null;
     let closed = false;
@@ -202,7 +202,7 @@
     const ready = resolveWindow();
     function report() {
       if (!port) return;
-      try { port.postMessage({ windowId, categoryId, visible: isVisible() }); }
+      try { port.postMessage({ windowId, categoryId, visible: isVisible(), ...(getLibraryRevision ? { libraryRevision: getLibraryRevision() } : {}) }); }
       catch { /* Disconnection falls back to unfiled until a new connection is registered. */ }
     }
     function connect() {

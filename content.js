@@ -5,7 +5,9 @@
     const expectedURL = globalThis.__workbenchRecoveryURL; delete globalThis.__workbenchRecoveryURL;
     if (location.href !== expectedURL) return;
   }
-  const VERSION = '0.4.63';
+  const VERSION = '0.4.69';
+  const L = globalThis.BookmarkLibraries;
+  const storageChanged = (changes, ...names) => L?.collectionChanged(changes, names) ?? names.some(name => Boolean(changes[name]));
   if (globalThis.__workbenchReceiver?.version === VERSION) {
     globalThis.__workbenchReceiver.ensure();
     return;
@@ -69,7 +71,7 @@
     if (message.action.startsWith('selection-')||message.action.startsWith('refresh-')||message.action.startsWith('reconcile-source-')) {
       respond(selectCurrent(message)); return false;
     }
-    if(message.action==='health'){refreshPermissionView(message.viewEpoch);respond({version:VERSION,url,requestId:message.requestId,...readHealth(message.verifyActivity===true,message.verifySuccessor,message.verifyExecution===true,message.verifyBoundWork===true,message.verifyReplacement===true)});return false;}
+    if(message.action==='health'){refreshPermissionView(message.viewEpoch);respond({version:VERSION,url,requestId:message.requestId,...readHealth(message.verifyActivity===true,message.verifySuccessor,message.verifyExecution===true,message.verifyBoundWork===true,message.verifyReplacement)});return false;}
     if (message.action === 'version') {
       let safe = false;
       try { safe = safeToReload(); } catch { /* An unreadable document is not safe to reload. */ }
@@ -217,7 +219,7 @@
   window.addEventListener('pageshow', () => { void refresh(true); });
   new MutationObserver(scheduleRefresh).observe(document.documentElement, { childList: true, subtree: true });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.sessionBookmarks) void refresh(true);
+    if (area === 'local' && storageChanged(changes, 'sessionBookmarks', L?.KEY)) void refresh(true);
   });
   quickGuide = BookmarkQuickGuide.createPrompt({ document, window, button, shadow, location, chrome });
   void refresh();
@@ -305,6 +307,7 @@
     const D = BookmarkChatDOM;
     const collectionLease=globalThis.BookmarkCollectionLifecycle?.createPageLease({locks:globalThis.navigator?.locks,name:'session-bookmarks-collection:'+chrome.runtime.id,alive:()=>Boolean(chrome.runtime?.id)});
     let selection = null, selectionScopes = [], selectionFailure = null, selectionInteracted = false;
+    let selectionLayoutChanged = false;
     const invalidateSelection = reason => { selection = null; selectionFailure = reason; };
     const selectionObserver = new MutationObserver(records => {
       if (!selection) return;
@@ -314,13 +317,22 @@
       const markers='[data-turn-key], [data-message-author-role], [data-conversation-role], button, [role="button"], #prompt-textarea';
       const sensitive = node => node && (selectionScopes.some(scope=>scope===node || scope.contains(node) || node.contains?.(scope)) ||
         node.matches?.(markers) || node.querySelector?.(markers));
-      const changed = records.some(record => selectionScopes.some(scope=>scope===record.target || scope.contains(record.target)) ||
+      const changes = records.filter(record => selectionScopes.some(scope=>scope===record.target || scope.contains(record.target)) ||
         record.type==='attributes' && ['data-chatgpt-conversation-selection-target','data-map-composer-conversation','data-app-shell-active-page','data-app-shell-main-surface'].includes(record.attributeName) &&
           selectionScopes.some(scope=>record.target?.contains?.(scope)) ||
         record.type==='attributes' && record.target?.matches?.('button, [role="button"]') ||
         [...(record.addedNodes||[]),...(record.removedNodes||[])].some(sensitive));
       const pair=D.currentSelection(document);
-      if (changed || !pair || Object.keys(pair).some(key=>pair[key]!==selection[key])) invalidateSelection('selection-dom-changed');
+      if (!pair || Object.keys(pair).some(key=>pair[key]!==selection[key])) {
+        invalidateSelection('selection-dom-changed');
+      } else if (changes.length) {
+        // A styling update can get a fresh sample. Content, draft and control
+        // changes still invalidate the original selection even if it returns.
+        const layoutOnly = changes.every(record => record.type==='attributes' && ['class','style'].includes(record.attributeName) &&
+          record.target?.matches?.('[data-talvt-turn-state]') && !record.target.querySelector?.('button, [role="button"]'));
+        if (layoutOnly) selectionLayoutChanged = true;
+        else invalidateSelection('selection-dom-changed');
+      }
     });
     selectionObserver.observe(document.documentElement, {childList:true,subtree:true,characterData:true,attributes:true,
       attributeFilter:['data-talvt-turn-state','data-turn-key','data-message-id','data-message-author-role','hidden','style','class',
@@ -351,12 +363,14 @@
         selection = { ...pair, ...(manual?{executionPair:D.executionPair(document)}:{}), id:route, requestId:message.requestId, documentId, routeEpoch:healthEpoch,
           sequence:++sampleSequence, sampledAt:Date.now(), url:location.href };
         selectionFailure=null;
+        selectionLayoutChanged=false;
         selectionScopes=[...D.messages(document).map(item=>item.turn||item.node),D.composer(document)?.closest('form')].filter(Boolean);
       }
       if (!selection && selectionFailure && action==='selection-verify') return {selectionError:selectionFailure};
       if (!selection || message.requestId !== selection.requestId || selection.id !== route ||
           selection.routeEpoch !== healthEpoch || Date.now()-selection.sampledAt>6000 ||
           Object.keys(pair).some(key => pair[key] !== selection[key])) return null;
+      if (selectionLayoutChanged && action==='selection-verify') return {selectionError:'selection-layout-changed'};
       if (action === 'selection-accept') {
         const current = message.current;
         if (!current || !automaticSource && (current.marker?.documentId !== documentId || current.marker.sequence !== selection.sequence ||
@@ -536,7 +550,8 @@
       binding.quietWake=true;
       // The page may finish an unmounted row without mutating the viewport.
       // Keep one local read scheduled on the worker clock while this gap lasts.
-      const replayDelay=status==='no-fresh-history'?15000:2500;
+      binding.quietSince ??= Date.now();
+      const replayDelay=status==='no-fresh-history' && Date.now()-binding.quietSince>=30000?15000:2500;
       void chrome.runtime.sendMessage({channel:'session-bookmarks-receiver',action:'sample-after',id:route,replayDelay})
         .then(result=>{
           if (result?.ok && !suspended && enabled && binding===activityBinding && storedActivity?.phase==='unresolved' &&
@@ -584,35 +599,57 @@
         schedule();
       }}
     }
-    function liveReplacementHead(entries = D.messages(document)) {
-      if (suspended || healthEpoch !== 1 || document.readyState !== 'complete' || pendingSend || localSend ||
-          refreshOwned || !ownsComposer(D.composerActivity(document,entries))) return null;
-      const head = D.replacementHead(document,route,entries);
+    function liveReplacementHead(entries = D.messages(document), mode) {
+      const closedCollector = mode==='departed' && document.hidden && !refreshClaimed;
+      if (suspended || mode!=='same-document' && healthEpoch !== 1 || document.readyState !== 'complete' || pendingSend || localSend ||
+          refreshOwned && !closedCollector || !ownsComposer(D.composerActivity(document,entries))) return null;
+      const head = D.replacementHead(document,route,entries,mode==='departed');
       return head && {...head, domRevision:activityDOMRevision};
     }
-    function recoverReplacedActivity(observed, entries) {
-      if (!BookmarkModel.replacedUnboundActivity(storedActivity,storedReply,collectorTabId,documentId) ||
-          !sameReply(observed,storedReply) || storedRevision !== baseRevision || activitySending || replacementCheck?.pending) return;
-      const head = liveReplacementHead(entries);
+    function recoverWorkHead(observed, entries, successor = false) {
+      if (observed?.author!=='assistant' || observed.phase!=='complete' || sameReply(observed,storedReply) === successor ||
+          checking || sending || activitySending || replacementCheck?.pending) return;
+      const sameDocument = storedActivity?.source.documentId === documentId;
+      const userCompletion = successor && !sameDocument && BookmarkModel.recoverableWorkUserActivity(storedActivity,storedReply) &&
+        observed.userMessageId === storedReply.userMessageId;
+      const eligible = successor ? BookmarkModel.recoverableBoundActivity(storedActivity,storedReply) || userCompletion :
+        BookmarkModel.replacedUnboundActivity(storedActivity,storedReply,collectorTabId,documentId);
+      if (!eligible || sameDocument && storedActivity.source.routeEpoch!==healthEpoch ||
+          !sameDocument && storedRevision !== baseRevision) return;
+      const mode = sameDocument?'same-document':storedActivity.source.tabId!==collectorTabId?'departed':true;
+      const head = liveReplacementHead(entries,mode);
       if (!head || head.messageId !== observed.messageId || head.userMessageId !== observed.userMessageId) return;
-      const key = JSON.stringify([storedActivity.instance,storedActivity.revision,storedRevision,head.atEnd,historyWake]);
+      const requestHistory = historyWake;
+      const key = JSON.stringify([storedActivity.instance,storedActivity.revision,storedRevision,head.turnId,head.atEnd,requestHistory]);
       if (replacementCheck?.key === key && Date.now() < replacementCheck.retryAt) return;
       const record = {key, pending:true, at:Date.now(), atEnd:head.atEnd, status:'checking'};
       record.retryAt = record.at+5000;
       replacementCheck = record;
       void requestReply({channel:'session-bookmarks-reply', action:'work-recover-head', id:route, documentId, routeEpoch:healthEpoch,
-        observation:{basis:storedActivity,baseRevision:storedRevision,head}})
+        observation:{basis:storedActivity,baseRevision:storedRevision,head,...(successor?{sequence:++sampleSequence}:{})}})
         .then(result => {
           if (replacementCheck !== record) return;
           record.status = result?.accepted?'confirmed':result?.reason||'unavailable';
           if (result?.accepted) {
-            diagnose('completed','replaced-document-complete',observed,result.revision);
+            // Advance the replay guard only after the worker has proved the
+            // newer head and committed it. A later submit still owns the DOM.
+            const live = successor && liveReplacementHead(undefined,mode);
+            if (live?.messageId===head.messageId && sameReply(result.current,observed) && storedRevision<=result.revision) {
+              userHeads.set(route,head.userMessageId);
+              knownUsers.add(`${route}:${head.userMessageId}`);
+              acknowledgedMarker = result.current.marker;
+            }
+            diagnose('completed',sameDocument?'work-successor-confirmed':'replaced-document-complete',observed,result.revision);
             void check();
           } else if (result?.reason === 'reply-route-changed' && head.domRevision !== activityDOMRevision) {
             record.retryAt = 0;
             schedule();
           }
-        }).catch(()=>{record.status='unavailable';}).finally(()=>{record.pending=false;});
+        }).catch(()=>{record.status='unavailable';}).finally(()=>{
+          record.pending=false;
+          // A new history response can arrive while this check is in flight.
+          if (replacementCheck===record && historyWake!==requestHistory) schedule();
+        });
     }
     // This baseline belongs to the new content document, not subsequent SPA visits or
     // storage notifications. It allows an already finished, freshly loaded reply to
@@ -672,7 +709,7 @@
       activity:storedActivity, activityProof:verifyActivity?liveActivityProof():currentActivityProof,activityDecision,
       ...(verifyExecution?{executionPair:!suspended&&!pendingSend?D.executionPair(document):null}:{}),
       ...(verifyBoundWork?{boundWorkGap:boundWorkGap(D.messages(document))}:{}),
-      ...(verifyReplacement?{replacementHead:liveReplacementHead()}:{}),
+      ...(verifyReplacement?{replacementHead:liveReplacementHead(undefined,verifyReplacement)}:{}),
       ...(verifySuccessor?{successorProof:liveSuccessorProof(verifySuccessor.predecessorId)}:{}),
       activityBinding:activityBinding?{instance:activityBinding.instance,messageId:activityBinding.messageId}:null,
       permissionView,
@@ -1133,7 +1170,10 @@
         if (transition.state==='completed') {phase='complete';completion={instance,messageId:tailId,output:true};}
         else {schedule();if(reacquire)return;}
       } else activityMachine.reset();
-      if (phase==='running' && activityBinding.lastPhase!=='running') activityBinding.runningSince=Date.now();
+      if (phase==='running' && activityBinding.lastPhase!=='running') {
+        activityBinding.runningSince=Date.now();
+        activityBinding.quietSince=null;
+      }
       if (phase==='awaiting_permission') activityBinding.runningSince=null;
       activityBinding.lastPhase=phase;
       if(phase!=='awaiting_permission')activityBinding.permissionToken=null;
@@ -1238,6 +1278,9 @@
       if (!observed) {
         diagnose('observing','no-valid-tail',null,undefined,{reason:snapshotReason,messages:mounted.length,visibility:document.visibilityState});
         if (['no-messages','reply-render-failed','known-user-replay'].includes(snapshotReason)) void checkMissingWorkTail(mounted);
+        // A virtualized viewport may re-mount a previously seen turn.
+        // Keep rejecting replay until the worker verifies its history order.
+        if (enabled && snapshotReason==='known-user-replay') recoverWorkHead(latestCandidate,mounted,true);
       }
       if (!enabled) { if (!checked && !checking && !checkTimer) void check(); return; }
       if (!observed) { validatedSignature = ''; health.failureSince ??= observedAt;health.lastFailureReason='no-data';return; }
@@ -1260,6 +1303,7 @@
         !(storedReply.userMessageId==null && observed.completedTurn.predecessorId===storedReply.messageId));
       if (unprovenTail) {
         validatedSignature = '';health.lastFailureReason='unproven-history-tail';trace('observing', 'unproven-history-tail', observed);
+        recoverWorkHead(observed,entries,true);
         const notice=JSON.stringify([route,healthEpoch,storedRevision,'unproven',observed.messageId]);
         if(lastEvidenceNotice!==notice){lastEvidenceNotice=notice;
           void chrome.runtime.sendMessage({channel:'session-bookmarks-receiver',action:'changed',id:route})
@@ -1284,10 +1328,14 @@
         validatedSignature = signature;validRead(sample,observed);
         if (localSend?.user===observed.userMessageId && observed.author==='assistant' && observed.phase==='complete' &&
             !D.composerActivity(document,entries)?.running && D.logicalTail(document,mounted)?.id===observed.messageId) localSend=null;
-        recoverReplacedActivity(observed,entries);
+        recoverWorkHead(observed,entries);
         return;
       }
       health.lastFailureReason='unacknowledged';
+      // A fresh document cannot own the previous collector's unbound run. Once
+      // the ordinary observation is rejected, verify this user's terminal
+      // answer against fresh history instead of waiting for a bookmark click.
+      if (attempt.blocked && attempt.reason==='activity-instance-required') recoverWorkHead(observed,entries,true);
       if(successor && attempt.successorRetryAt){
         if(now<attempt.successorRetryAt)return;
         Object.assign(attempt,{tries:0,revision:null,transportRevision:null,blocked:false,sequence:null,observedAt:now,successorRetryAt:null});
@@ -1504,8 +1552,12 @@
     window.navigation?.addEventListener('currententrychange', schedule);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) resume();else schedule(); });
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && (changes.sessionBookmarks || changes.sessionBookmarksRemoved || changes.sessionBookmarksCollectionEpoch) ||
-          area === 'session' && changes.sessionBookmarksOpenedArchive) void check();
+      if (area === 'local' && L && changes[L.KEY]) {
+        knownUsers.clear(); userHeads.clear(); messageUsers.clear(); sentUsers.clear();
+        syncRoute(true);
+      }
+      if (area === 'local' && storageChanged(changes, 'sessionBookmarks', 'sessionBookmarksRemoved', 'sessionBookmarksCollectionEpoch', L?.KEY) ||
+          area === 'session' && storageChanged(changes, 'sessionBookmarksOpenedArchive')) void check();
     });
     syncRoute(); schedule();
   }

@@ -1,14 +1,21 @@
 'use strict';
 (() => {
   const M = globalThis.BookmarkModel;
+  const L = globalThis.BookmarkLibraries;
   const Dots = globalThis.BookmarkDots;
-  const PANEL_VERSION = '0.4.63';
+  const PANEL_VERSION = '0.4.69';
   const CodexStatus = globalThis.BookmarkCodexStatus;
   const $ = id => document.getElementById(id);
   const live = Boolean(globalThis.chrome?.runtime?.id && chrome.runtime.sendMessage && chrome.storage?.local);
+  let libraries = L.normalize();
+  let libraryBusy = false;
+  let importLibraryRevision;
+  const librariesReady = live ? chrome.storage.local.get(L.KEY).then(values => {
+    const stored = L.normalize(values[L.KEY]);
+    if (stored.revision >= libraries.revision) libraries = stored;
+  }) : Promise.resolve();
   const onCreated = async (tab, createdURL) => {
-    const result = await chrome.runtime.sendMessage({ channel: 'session-bookmarks', action: 'group-created-tab', payload: { tabId: tab.id, createdURL } });
-    if (!result?.ok) throw Error('自动分组失败。');
+    await call('group-created-tab', { tabId: tab.id, createdURL });
   };
   const openChat = globalThis.BookmarkNavigation.createNavigator(globalThis.chrome, { onCreated });
   const closeChat = globalThis.BookmarkNavigation.createCloser(globalThis.chrome);
@@ -139,7 +146,8 @@
   let selectionRevision = 0;
   let selectionLoaded = false;
   const panelContext = live ? globalThis.BookmarkNavigation.createPanelContext(chrome, {
-    onCreated, onReady: () => { if (ready) { void refresh(true); void refreshReceivers(); } void refreshDots(); }, isVisible: () => !document.hidden
+    onCreated, onReady: () => { if (ready) { void refresh(true); void refreshReceivers(); } void refreshDots(); },
+    isVisible: () => !document.hidden, getLibraryRevision: () => libraries.revision
   }) : null;
   const canCreateChat = live && typeof chrome.tabs?.create === 'function';
   let creatingChat = false;
@@ -154,7 +162,7 @@
   let currentId = null;
   let currentSequence = 0;
   let capturing = false;
-  const preferences = live ? globalThis.BookmarkPreferences.createSelectionStore(chrome.storage.local) : null;
+  let preferences = null;
   let tabState = { openIds: new Set(), openOrder: new Map(), activeId: null };
   let ready = false;
   let renderedState = '';
@@ -206,8 +214,7 @@
       tutorialView = view; render();
       if (!view && !codexClosed) queueMicrotask(() => { maybeShowDotsGuide(); });
     },
-    request: async (action, payload) => live ? chrome.runtime.sendMessage({ channel: 'session-bookmarks', action,
-      payload: { ...payload, windowId: await panelContext.getWindowId() } }) : { ok: true, show: false }
+    request: async (action, payload) => live ? call(action, { ...payload, windowId: await panelContext.getWindowId() }) : { ok: true, show: false }
   });
   let tutorialReady = false, tutorialSynced = false, dotsGuideClaim = null, dotsGuideCheck = 0;
   const dotsGuide = globalThis.BookmarkTutorial.createDotsGuide({ document, window, onShown: async token => {
@@ -240,6 +247,75 @@
   };
   function saveSelection() {
     if (preferences) void preferences.save(selected).catch(error => status(`筛选保存失败：${error.message}`, true));
+  }
+  async function loadLibrarySelection() {
+    const revision = ++selectionRevision;
+    preferences = BookmarkPreferences.createSelectionStore(L.forArea(chrome.storage.local, libraries.activeId));
+    try {
+      const restored = await preferences.load();
+      if (revision === selectionRevision) selected = restored;
+    } finally {
+      if (revision === selectionRevision) selectionLoaded = true;
+    }
+  }
+  function renderLibraries() {
+    const menu = $('library-select');
+    menu.replaceChildren(...libraries.items.map(item => {
+      const option = element('option', '', item.name);
+      option.value = item.id;
+      return option;
+    }));
+    menu.value = libraries.activeId;
+    menu.disabled = $('library-new').disabled = !live || libraryBusy;
+    for (const input of $('library-form').querySelectorAll('button, input')) input.disabled = libraryBusy;
+  }
+  function libraryError(error, creating = false) {
+    const node = $(creating ? 'library-name-error' : 'library-error');
+    node.textContent = error?.message || '';
+    node.hidden = !error;
+  }
+  function showLibraryForm(open) {
+    $('library-form').hidden = !open;
+    $('library-new').setAttribute('aria-expanded', String(open));
+    libraryError(null, true);
+    if (open) $('library-name').focus();
+    else $('library-name').value = '';
+  }
+  async function adoptLibraries(value) {
+    const next = L.normalize(value);
+    if (next.revision <= libraries.revision) return;
+    libraries = next;
+    requestNumber++;
+    archiveRequest++;
+    archive = []; archiveRevision = undefined; archiveLoaded = false; archiveGeneration++;
+    receiverRecords = []; markerProjections = []; permissionViews = []; openedArchive = [];
+    markerHistory.length = 0; lastMarkerRecords.clear();
+    codexEpoch++; clearTimeout(codexExpiry); codexSnapshot = CodexStatus.emptySnapshot();
+    dotsSnapshot = { eligible: dotsSnapshot.eligible };
+    beforeSettings = null;
+    selectionLoaded = false; selected = 'all'; ready = false; blocked = false;
+    state = M.emptyState();
+    if (dialog.open) dialog.close();
+    $('search').value = '';
+    $('bookmark-list').scrollTop = 0;
+    renderLibraries(); render();
+    try { await loadLibrarySelection(); }
+    catch (error) { status(`筛选读取失败：${error.message}`, true); }
+    if (libraries.revision === next.revision) {
+      await refresh();
+      void refreshDots(); void refreshReceivers();
+    }
+  }
+  async function changeLibrary(action, payload) {
+    if (libraryBusy) return;
+    const creating = action === 'library-create';
+    libraryBusy = true; libraryError(null, creating); renderLibraries();
+    try {
+      const result = await call(action, payload);
+      await adoptLibraries(result.registry);
+      if (creating) $('settings').close();
+    } catch (error) { libraryError(error, creating); }
+    finally { libraryBusy = false; renderLibraries(); }
   }
   function selectCategory(id) {
     if (selected !== id) $('bookmark-list').scrollTop = 0;
@@ -469,10 +545,13 @@
     });
     close.classList.add('close-tab'); close.dataset.focusKey = focusKey; row.append(close);
   }
-  async function call(action, payload) {
+  async function call(action, payload, expectedLibraryRevision) {
     if (!live) throw new Error('请在 Edge 扩展侧栏中使用。');
+    await librariesReady;
     if (staleWorker && !['load', 'export', 'collect-diagnostics'].includes(action)) throw new Error('扩展需重新加载');
-    const message = { channel: 'session-bookmarks', action, payload };
+    const libraryRevision = libraries.revision;
+    if (expectedLibraryRevision !== undefined && expectedLibraryRevision !== libraryRevision) throw Error('收藏库已切换，请重试。');
+    const message = { channel: 'session-bookmarks', action, payload, libraryRevision };
     let response = await chrome.runtime.sendMessage(message);
     // This code is returned before Dots performs any operation. Only that
     // explicit rejection can be retried; lost or timed-out replies stay unknown.
@@ -480,6 +559,7 @@
       await panelContext.reconnect();
       response = await chrome.runtime.sendMessage(message);
     }
+    if (!action.startsWith('library-') && libraryRevision !== libraries.revision) throw Error('收藏库已切换，请重试。');
     if (!response?.ok) throw Object.assign(new Error(response?.error || '操作失败，请重新打开侧栏。'),{opened:response?.opened===true});
     return response;
   }
@@ -513,9 +593,9 @@
     catch (error) { if (!quiet && sequence === requestNumber) { ready = false; render(); status(error.message, true); } }
     finally { stateReading--; }
   }
-  async function mutate(action, payload) {
+  async function mutate(action, payload, libraryRevision = libraries.revision) {
     const sequence = ++requestNumber;
-    const result = await call(action, payload);
+    const result = await call(action, payload, libraryRevision);
     if (sequence === requestNumber) accept(result);
     else await refresh();
     if (!blocked) status();
@@ -981,7 +1061,8 @@
     openEditor('编辑收藏');
     const title = field('title', '名称', b.title);
     const category = categoryField(b.categoryId);
-    if (b.kind !== 'dots') { const url = field('url', '链接', b.url); url.readOnly = true; }
+    const url = b.kind !== 'dots' ? field('url', '链接', b.url) : null;
+    if (url) { url.spellcheck = false; url.readOnly = b.kind !== 'chatgpt' && b.kind !== 'codex'; }
     let detachProject = false;
     if (b.projectId) {
       const projectAction = element('button', '', '移出项目'); projectAction.type = 'button'; projectAction.id = 'bookmark-project-action';
@@ -992,7 +1073,9 @@
       });
       fields.append(projectAction);
     }
-    onSave = () => mutate('edit', { id: b.id, title: title.value, categoryId: category.value, ...(detachProject ? { projectId: null } : {}) });
+    onSave = () => mutate('edit', { id: b.id, title: title.value, categoryId: category.value,
+      ...(url && !url.readOnly && url.value.trim() !== b.url ? { url: url.value, previousURL: b.url } : {}),
+      ...(detachProject ? { projectId: null } : {}) });
     $('delete-button').hidden = false; $('delete-button').textContent = '移除';
     onDelete = () => runEditorAction(async () => {
       await mutate('remove', { id: b.id });
@@ -1176,12 +1259,13 @@
   function addDots() {
     if (!dotsSnapshot.eligible || !ready || blocked) return;
     const snapshot = dotsSnapshot;
+    const libraryRevision = libraries.revision;
     openEditor('添加 Dots', '收藏');
     $('dialog-title').classList.add('dots-editor-heading'); property($('dialog-title'), 'title', ''); attribute($('dialog-title'), 'title', '');
     const title = field('title', '名称');
     const category = categoryField(currentCategory());
     onSave = async () => mutate('dots-add', { title: title.value, categoryId: category.value,
-      windowId: await panelContext.getWindowId(), binding: snapshot.binding, token: snapshot.token });
+      windowId: await panelContext.getWindowId(), binding: snapshot.binding, token: snapshot.token }, libraryRevision);
     firstInput();
   }
   async function newChat() {
@@ -1193,13 +1277,14 @@
   }
   async function addCurrent() {
     if ($('add-current').disabled || $('add-current').getAttribute('aria-disabled') === 'true') return;
+    const libraryRevision = libraries.revision;
     capturing = true; paintCurrentButton();
     try {
       const tab = await panelContext.getActiveTab();
       const link = M.normalizeURL(tab?.pendingUrl || tab?.url);
       if (link.kind !== 'chatgpt') throw new Error('请先打开 ChatGPT 对话标签页。');
       await refresh();
-      if (!ready || blocked) return;
+      if (!ready || blocked || libraryRevision !== libraries.revision) return;
       currentId = link.id;
       if (state.bookmarks.some(b => b.id === link.id)) return;
       openEditor('收藏当前对话', '收藏');
@@ -1240,11 +1325,14 @@
   }
   async function importBackup(event) {
     const file = event.target.files[0]; event.target.value = '';
+    const libraryRevision = importLibraryRevision ?? libraries.revision;
+    importLibraryRevision = undefined;
     if (!file) return;
     $('settings').close();
     try {
       if (file.size > 5 * 1024 * 1024) throw new Error('备份文件须小于 5 MB。');
       const raw = JSON.parse(await file.text());
+      if (libraryRevision !== libraries.revision) throw Error('收藏库已切换，请重新选择备份。');
       const parsed = M.normalizeState(raw, { strict: true }).state;
       openEditor('导入备份', '导入');
       fields.append(element('p', 'confirmation', `${parsed.categories.length} 个类别，${parsed.projects.length} 个项目，${parsed.bookmarks.length} 条收藏`));
@@ -1300,7 +1388,10 @@
     searchTimer = setTimeout(() => { $('bookmark-list').scrollTop = 0; render(); }, 120);
   });
   $('export-button').addEventListener('click', exportBackup);
-  $('import-button').addEventListener('click', () => $('import-file').click());
+  $('import-button').addEventListener('click', () => {
+    importLibraryRevision = libraries.revision;
+    $('import-file').click();
+  });
   $('import-file').addEventListener('change', importBackup);
   let groupSettingRevision = 0, groupSettingSaving = false, groupEnabled = true;
   let refreshingSessions = false;
@@ -1331,7 +1422,7 @@
     const revision = ++groupSettingRevision;
     $('auto-group').disabled = true;
     try {
-      const result = await chrome.runtime.sendMessage({ channel: 'session-bookmarks', action: 'auto-group-get' });
+      const result = await call('auto-group-get');
       if (revision !== groupSettingRevision) return;
       if (!result?.ok || typeof result.enabled !== 'boolean') throw Error(result?.error || '自动分组选项读取失败。');
       groupEnabled = result.enabled; $('auto-group').checked = groupEnabled;
@@ -1343,7 +1434,7 @@
     groupSettingRevision++; groupSettingSaving = true; $('auto-group').disabled = true;
     const enabled = $('auto-group').checked;
     try {
-      const result = await chrome.runtime.sendMessage({ channel: 'session-bookmarks', action: 'auto-group-set', payload: { enabled } });
+      const result = await call('auto-group-set', { enabled });
       if (!result?.ok) throw Error(result?.error || '自动分组选项保存失败。');
       groupEnabled = enabled; status();
     } catch (error) { $('auto-group').checked = groupEnabled; status(error.message, true); }
@@ -1392,9 +1483,26 @@
   $('settings-toggle').addEventListener('click', () => {
     beforeSettings = samplePanel(currentId || tabState.activeId,8);
     $('settings').showModal(); void refreshGroupSetting();
+    libraryError(); renderLibraries();
+  });
+  $('library-select').addEventListener('change', () => changeLibrary('library-select', { id: $('library-select').value }));
+  $('library-new').addEventListener('click', () => {
+    libraryError(); showLibraryForm($('library-form').hidden);
+  });
+  $('library-form').addEventListener('submit', event => {
+    event.preventDefault(); void changeLibrary('library-create', { name: $('library-name').value });
+  });
+  $('settings').addEventListener('click', event => {
+    const form = $('library-form');
+    if (!form.hidden && !libraryBusy && !form.contains(event.target) && !$('library-new').contains(event.target)) showLibraryForm(false);
+  });
+  $('settings').addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || $('library-form').hidden) return;
+    event.preventDefault();
+    if (!libraryBusy) { showLibraryForm(false); $('library-new').focus(); }
   });
   $('settings-close').addEventListener('click', () => $('settings').close());
-  $('settings').addEventListener('close', () => $('settings-toggle').focus());
+  $('settings').addEventListener('close', () => { showLibraryForm(false); $('settings-toggle').focus(); });
   $('tutorial-button').disabled = !live;
   $('tutorial-button').addEventListener('click', () => { dotsGuide.hide(); $('settings').close(); return tutorial.restart(); });
   for (const id of ['settings', 'statistics', 'editor']) $(id).addEventListener('close', () => { queueMicrotask(syncTutorial); });
@@ -1404,7 +1512,7 @@
     clearTimeout(statisticsTimer);
     const request = ++statisticsRequest;
     try {
-      const result = live ? await chrome.runtime.sendMessage({ channel: 'session-bookmarks', action: 'stats-today' }) :
+      const result = live ? await call('stats-today') :
         { ok: true, ...BookmarkStatistics.closedPeriod(Date.now()), available: false };
       if (!$('statistics').open || request !== statisticsRequest) return;
       if (!result?.ok) throw Error(result?.error || '统计读取失败。');
@@ -1473,6 +1581,8 @@
       resolveInitialTabs();
     });
     chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes[L.KEY]) void adoptLibraries(changes[L.KEY].newValue);
+      changes = L.changesFor(changes, libraries.activeId);
       if (area === 'session' && changes.sessionBookmarksReceivers || area==='local'&&changes.sessionBookmarksClosedWatch) void refreshReceivers();
       if (area === 'local' && changes.sessionBookmarks) void initialTabs.then(async () => { await refresh(); await refreshReceivers(); });
       if (area === 'local' && changes.sessionBookmarksRemoved) {
@@ -1501,13 +1611,12 @@
       if (!document.hidden) { if (ready) void refresh(true); void refreshReceivers(); }
     });
     void (async () => {
-      const revision = selectionRevision;
       let preferenceError;
       try {
-        const restored = await preferences.load();
-        if (revision === selectionRevision) selected = restored;
+        await librariesReady;
+        renderLibraries();
+        await loadLibrarySelection();
       } catch (error) { preferenceError = error; }
-      selectionLoaded = true;
       // First paint of saved rows already has the initial tab order, avoiding a startup reshuffle.
       await initialTabs;
       await refresh();

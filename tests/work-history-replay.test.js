@@ -5,7 +5,7 @@ const {fixture,uuid} = require('./chatgpt-fixture.cjs');
 const route = 'chatgpt:'+uuid(60), bound = uuid(3), prior = [uuid(1),uuid(2)], answer = uuid(103), exchange = uuid(203);
 const history = {author:'assistant',phase:'generating',messageId:'work-'+bound+'-assistant',userMessageId:'work-'+bound+'-user',observedAt:100};
 const activity = {phase:'unresolved',messageId:history.messageId};
-const rendered = {state:'complete',route,turnId:bound,answer,exchange,completedAt:140};
+const rendered = {state:'complete',route,turnId:bound,answer,exchange,completedAt:140,earlierTurns:prior};
 function response(at) {
   return {route,latestPage:true,sequence:3,requestedAt:at,current:answer,messages:[
     ...prior.map(id=>({id,role:'user',exchange:uuid(20)})),{id:bound,role:'user',exchange},
@@ -32,6 +32,21 @@ test('a later matching server final can corroborate the renderer when the answer
   assert.equal(confirm({rendered,view,requestedAt:155}).source,'rendered-turn');
   assert.equal(confirm({view}),null);
   view.messages.at(-1).exchange=undefined;
+  assert.equal(confirm({rendered,view,requestedAt:155}),null);
+});
+test('a short latest page corroborates a committed reply without repeating the entire viewport',()=>{
+  const view=response(155);
+  view.messages.shift();
+  assert.equal(confirm({view}),null);
+  assert.deepEqual(confirm({rendered,view,requestedAt:155}),
+    {answer,completedAt:140,exchange,source:'rendered-turn'});
+  assert.equal(confirm({rendered:{state:'busy'},view,requestedAt:155}),null);
+  assert.equal(confirm({rendered:{...rendered,answer:uuid(104)},view,requestedAt:155}),null);
+  const last=view.messages.at(-1);
+  last.complete=false;
+  assert.equal(confirm({rendered,view,requestedAt:155}),null);
+  last.complete=true;
+  last.exchange=view.messages.at(-2).exchange=uuid(204);
   assert.equal(confirm({rendered,view,requestedAt:155}),null);
 });
 test('current execution and identity checks apply independently to the rendered final',()=>{

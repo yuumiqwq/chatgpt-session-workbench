@@ -16,12 +16,13 @@ function markup(key, state, indexed = false) {
 }
 const historyHTML = oldTurns.map(id=>markup(id,'complete')).join('');
 function serve(req,res) {
-  const number = [60,61,62].find(n=>req.url.includes(uuid(n)));
+  const number = [60,61,62,63].find(n=>req.url.includes(uuid(n)));
   if (!number) return false;
   const route = uuid(number);
   if (req.url.startsWith('/backend-api/conversations/')) {
     reads++;
-    const messages=oldTurns.map((id,i)=>({id,author:{role:'user'},metadata:{turn_exchange_id:uuid(210+i)}}));
+    const visibleHistory=number===63?oldTurns.slice(1):oldTurns;
+    const messages=visibleHistory.map((id,i)=>({id,author:{role:'user'},metadata:{turn_exchange_id:uuid(210+i)}}));
     messages.push({id:bound,author:{role:'user'},metadata:{turn_exchange_id:exchange}},
       {id:final,author:{role:'assistant'},status:terminal?'finished_successfully':'in_progress',end_turn:terminal,recipient:'all',channel:'final',
         create_time:Date.now()/1000,content:{content_type:'text',parts:['Final answer']},metadata:{turn_exchange_id:exchange,parent_id:bound}});
@@ -63,9 +64,9 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
   const panelTab=await worker('chrome.tabs.create({url:'+JSON.stringify(origin+'/panel.html')+',active:true})');
   let panel=await attach(origin+'/panel.html');
   const cases=[];
-  for(const n of upgradeTo?[61]:[60,61,62]) {
+  for(const n of upgradeTo?[61]:baseline?[60,61,62]:[60,61,62,63]) {
     terminal=false;
-    const hidden=n!==62, useHistory=n===60, url='https://chatgpt.com/c/'+uuid(n);
+    const hidden=n!==62, useHistory=n===60, quietCommit=n===61&&!baseline, url='https://chatgpt.com/c/'+uuid(n);
     const state=M.addBookmark(M.emptyState(),{url,title:'Historical viewport'});
     await worker('chrome.storage.local.set({sessionBookmarks:'+JSON.stringify(state)+'})');
     const tab=await worker('chrome.tabs.create({url:'+JSON.stringify(url)+',active:true})'),page=await attach(url);
@@ -85,29 +86,35 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     await until(()=>page('document.hidden'),v=>v===hidden,'visibility');
     await worker('chrome.scripting.executeScript({target:{tabId:'+tab.id+'},func:()=>{const timer=setTimeout;globalThis.setTimeout=(f,ms,...args)=>timer(f,document.hidden?Math.max(60000,ms||0):ms,...args);}})');
     const before=await witness(), tabIds=()=>worker('chrome.tabs.query({}).then(t=>t.map(x=>x.id))'), tabs=await tabIds(), initialReads=reads;
-    if(!useHistory) await page(render('in_progress'));
+    if(!useHistory && !quietCommit) await page(render('in_progress'));
     await page('rail.lastElementChild.remove();document.querySelector(\'button[aria-label="停止"]\').remove()');
     await until(diag,d=>d?.collection.snapshotReason==='known-user-replay'&&d.collection.localSend?.detached,'same-document historical replay');
     await until(book,b=>b?.activity?.phase==='unresolved','unresolved original');
     if(useHistory || n===62) await page('readHistory()');
+    if(quietCommit) await until(diag,d=>d?.collection.boundWorkCheck?.status==='no-fresh-history','first check before quiet commit');
     await sleep(550);
     assert.equal(await marker(),null);
     const start=Date.now();
     if(useHistory){terminal=true;await page('readHistory()');}
-    else await page(render('complete')+(n===62?';rail.classList.add("render-committed")':''));
+    else if(n===63) {
+      terminal=true;
+      // The page initiates this request immediately after committing the bound
+      // final, while its scrolled viewport still shows both older turns.
+      await page(render('complete')+';readHistory()');
+    } else await page(render('complete')+(n===62?';rail.classList.add("render-committed")':''));
     if(baseline){
       await sleep(1600);
       assert.equal((await book()).activity.phase,'unresolved');assert.equal(await marker(),null);
     }else{
-      await until(marker,red,'red with current turn still absent',8500);
+      await until(marker,red,'red with current turn still absent',quietCommit?5000:8500);
       const d=await until(diag,d=>d?.collection.boundWorkCheck?.status==='confirmed','confirmed completion');
       assert.equal(d.collection.boundWorkCheck.source,useHistory?'history':'rendered-turn');
       assert.equal((await book()).activity.messageId,assistant);
     }
     assert.equal(await page('rail.querySelectorAll("[data-turn-key]").length'),2);
     assert.deepEqual(await witness(),before);assert.deepEqual(await tabIds(),tabs);
-    assert.equal(reads-initialReads,useHistory?2:n===62?1:0);
-    cases.push({hidden,source:useHistory?'history':'rendered-turn',reads:reads-initialReads,red:!baseline,elapsedMs:Date.now()-start});
+    assert.equal(reads-initialReads,useHistory?2:n===62||n===63?1:0);
+    cases.push({hidden,source:useHistory?'history':'rendered-turn',shortHistory:n===63,reads:reads-initialReads,red:!baseline,elapsedMs:Date.now()-start});
     if(upgradeTo) {
       assert.ok(baseline);
       assert.equal(extensionRoot,path.join(output,'upgrade-extension'));

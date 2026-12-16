@@ -2,7 +2,7 @@
   'use strict';
   const M = typeof module !== 'undefined' && module.exports ? require('./model.js') : root.BookmarkModel;
   const KEY = 'sessionBookmarksReceivers', ALARM = 'session-bookmarks-receivers';
-  const FILES = ['work-execution.js', 'model.js', 'collection-lifecycle.js', 'chatgpt-dom.js', 'statistics.js', 'onboarding.js', 'quick-button.js', 'quick-guide.js', 'diagnostics.js', 'content.js'];
+  const FILES = ['work-execution.js', 'model.js', 'libraries.js', 'collection-lifecycle.js', 'chatgpt-dom.js', 'statistics.js', 'onboarding.js', 'quick-button.js', 'quick-guide.js', 'diagnostics.js', 'content.js'];
   const pageId = url => { try { const p = M.normalizeURL(url); return p.kind === 'chatgpt' ? p.id : null; } catch { return null; } };
   const missing = error => error?.message === 'receiver-empty' || /receiving end does not exist|could not establish connection/i.test(error?.message || '');
   function createService({ browser, repository, version,viewEpoch, now = Date.now, timeoutMs = 6000, onConflict = () => {} }) {

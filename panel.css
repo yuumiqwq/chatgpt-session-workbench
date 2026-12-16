@@ -129,6 +129,14 @@ dialog h2 { font-size: 18px; margin-bottom: 20px; }
 .inline-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .inline-error:empty { display: none; }
 .settings-actions { display: flex; flex-direction: column; gap: 8px; }
+.library-settings { display: grid; gap: 6px; margin-bottom: 14px; font-size: var(--action-font-size); }
+.library-controls { position: relative; }
+.library-controls, .library-name-row { display: flex; gap: 6px; }
+.library-controls select, #library-name { flex: 1; min-width: 0; min-height: 40px; border: 1px solid #ccc; border-radius: 5px; padding: 6px 8px; background: #fff; color: #222; }
+#library-error { margin: 0; }
+#library-form { position: absolute; z-index: 1; top: calc(100% + 7px); right: 0; width: min(100%, 260px); padding: 8px; border: 1px solid #dcdcdc; border-radius: 8px; background: #fff; box-shadow: 0 5px 18px #0002; }
+#library-form::before { content: ''; position: absolute; top: -5px; right: 17px; width: 8px; height: 8px; border-top: 1px solid #dcdcdc; border-left: 1px solid #dcdcdc; background: inherit; transform: rotate(45deg); }
+#library-name-error { margin: 6px 0 0; }
 .backup-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .backup-actions > button { min-width: 0; }
 .session-refresh { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

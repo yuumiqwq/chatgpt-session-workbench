@@ -320,7 +320,9 @@
           state.reconciliations=(Array.isArray(stored.reconciliations)?stored.reconciliations:[]).filter(r=>validId(r.id)&&Number.isSafeInteger(r.revision)).slice(-128);
           state.conflicts=(Array.isArray(stored.conflicts)?stored.conflicts:[]).filter(c=>validId(c?.id)&&Number.isSafeInteger(c.revision)&&c.revision>=0&&
             Number.isSafeInteger(c.activityRevision)&&c.activityRevision>=0&&Number.isSafeInteger(c.at)).slice(-128).map(c=>({id:c.id,revision:c.revision,
-              activityRevision:c.activityRevision,activityInstance:typeof c.activityInstance==='string'?c.activityInstance:null,at:c.at,reason:'state-conflict-paused'}));
+              activityRevision:c.activityRevision,activityInstance:typeof c.activityInstance==='string'?c.activityInstance:null,at:c.at,reason:'state-conflict-paused',
+              ...(c.successorRecovery===true?{successorRecovery:true}:{}),
+              ...(c.userCompletionRecovery===true?{userCompletionRecovery:true}:{})}));
           state.confirmations=(Array.isArray(stored.confirmations)?stored.confirmations:[]).filter(c=>validId(c?.id)&&c.source&&Number.isInteger(c.source.tabId)&&pageId(c.source.url)===c.id).slice(-128);
           state.live = (Array.isArray(stored.live) ? stored.live : []).filter(t => validId(t?.id) && Number.isInteger(t.tabId))
             .map(t => ({ tabId: t.tabId, id: t.id, ...(typeof t.adoptedMarker === 'string' ? { adoptedMarker: t.adoptedMarker } : {}) }));
@@ -347,7 +349,8 @@
           }
         }
         let tabs = await queryTabs();
-        const bookmarks = state.jobs.length || state.live.length || state.pendingCloses?.length ? await load() : [];
+        const priorConflicts = (state.conflicts || []).filter(c=>c.activityRevision>0 && (!c.successorRecovery || !c.userCompletionRecovery));
+        const bookmarks = state.jobs.length || state.live.length || state.pendingCloses?.length || priorConflicts.length ? await load() : [];
         for (const lease of [...state.leases]) {
           if (lease.tabId === null) {
             const matching = tabs.filter(t => markerOf(t) === lease.marker);
@@ -357,6 +360,16 @@
           await cleanup(lease);
         }
         tabs = await queryTabs();
+        for (const conflict of priorConflicts) {
+          const bookmark = bookmarks.find(b=>b.id===conflict.id);
+          const recoverable = !conflict.successorRecovery && M.recoverableBoundActivity(bookmark?.activity,bookmark?.replyState) ||
+            !conflict.userCompletionRecovery && M.recoverableWorkUserActivity(bookmark?.activity,bookmark?.replyState);
+          if (!sameConflict(conflict,conflictIdentity(bookmark)) || !recoverable) continue;
+          // A previous version paused this exact state before the closed
+          // collector could verify a successor. Resume on the normal cadence.
+          state.conflicts = state.conflicts.filter(c=>c!==conflict);
+          if (!hasReal(tabs,bookmark.id)) enqueue(bookmark.id,bookmarks,'closed-work-recovery-upgrade');
+        }
         // Only a persisted real document can supply a missed shutdown/close transition.
         // Convert a missed source close before enqueue performs per-id deduplication.
         for(const job of state.jobs)if(job.source&&!hasReal(tabs,job.id)){
@@ -442,7 +455,14 @@
     const wasRemoved = (tabId, id) => removed.get(tabId)?.id === id && now() - removed.get(tabId).at <= 30000;
     async function observed(tabId, id, result) {
       const lease=leaseFor(tabId),job=state.jobs.find(j=>j.id===id);
-      if(lease&&!lease.adopted&&job&&(result?.current||result?.activity)){job.acceptedRevision=result.current?.revision||0;if(result.activity)job.activity=structuredClone(result.activity);return;}
+      if(lease&&!lease.adopted&&job&&(result?.current||result?.activity)){
+        const revision=result.current?.revision||0;
+        if (revision < (job.acceptedRevision ?? job.revision)) return;
+        job.acceptedRevision=revision;
+        if(result.activity)job.activity=structuredClone(result.activity);
+        else if(result.accepted)delete job.activity;
+        return;
+      }
       if (!wasRemoved(tabId, id)) return;
       await recover();
       return command(async () => {
@@ -554,6 +574,10 @@
       const lease=leaseFor(tabId),job=state.jobs.find(j=>j.id===id);
       return lease&&!lease.adopted&&!lease.closed&&job&&!job.canceled&&job.activity ? structuredClone(job.activity) : null;
     }
+    function ownsClosedActivity(tab,id,activity) {
+      const job=state.jobs.find(j=>j.id===id);
+      return Boolean(job && !job.source && !job.canceled && ownsInactive(tab) && M.sameActivity(activity,job.activity));
+    }
     async function authorizeObservation(tabId, id, commit) {
       const lease = leaseFor(tabId);
       if (!lease || lease.adopted) return;
@@ -563,10 +587,14 @@
         // Read storage directly: this guard also runs inside the repository's serialized write.
         const raw=await browser.storage.local.get('sessionBookmarks');
         const bookmark=raw.sessionBookmarks?.bookmarks.find(b=>b.id===id),saved=bookmark?.replyState;
-        if(job.activity && !M.sameActivity(bookmark?.activity,job.activity) && !(commit?.stage==='activity-committed' && M.sameActivity(commit.previousActivity,job.activity) && M.sameActivity(commit.activity,bookmark?.activity)))throw Error('opened-check-stale');
         const expected = job.acceptedRevision ?? job.revision;
         const thisCommit = commit?.stage === 'committed' && commit.previousRevision === expected &&
-          commit.current?.revision === expected + 1 && JSON.stringify(saved) === JSON.stringify(commit.current);
+          commit.current?.revision === expected + 1 && saved &&
+          JSON.stringify(M.normalizeReplyState(saved)) === JSON.stringify(M.normalizeReplyState(commit.current));
+        const activityCommit = commit?.stage==='activity-committed' && M.sameActivity(commit.activity,bookmark?.activity) ||
+          thisCommit && bookmark && !bookmark.activity;
+        if(job.activity && !M.sameActivity(bookmark?.activity,job.activity) &&
+            !(activityCommit && M.sameActivity(commit.previousActivity,job.activity)))throw Error('opened-check-stale');
         if(((saved?.revision||0)!==expected && !thisCommit)||job.canceled)throw Error('opened-check-stale');
         if(!sourcePresent(job,await queryTabs()))throw Error('closed-check-canceled');
       }
@@ -762,7 +790,7 @@
               const count=sameConflict(job.conflict,baseline)?job.conflict.count+1:1;
               job.conflict={...baseline,count};
               if(count>=2){
-                state.conflicts=[...(state.conflicts||[]).filter(c=>c.id!==job.id),{id:job.id,...baseline,at:now(),reason:'state-conflict-paused'}].slice(-128);
+                state.conflicts=[...(state.conflicts||[]).filter(c=>c.id!==job.id),{id:job.id,...baseline,at:now(),reason:'state-conflict-paused',successorRecovery:true,userCompletionRecovery:true}].slice(-128);
                 record(job.id,'state-conflict-paused',{attempts:job.attempts});job.canceled=true;
               }
             }
@@ -811,7 +839,7 @@
       finally { manual--; await command(schedule); }
     }
     return { recover, startup, tick, tabSeen, tabRemoved, tabActivated, windowChanged, windowRemoved, windowCreated, ownsWindow,
-      retryPersistence, persistence, beginManual,confirmManual,manualFailure,endManual,requestRecovery, isRecoveryPending, isConflictPaused, confirmations, sourceChanged, cancelSource, observed, adopt, wasRemoved, activityRecovery, authorizeObservation, reconcile, continueAfterManual, withManualRun, isTemporary: temporary, ownsInactive };
+      retryPersistence, persistence, beginManual,confirmManual,manualFailure,endManual,requestRecovery, isRecoveryPending, isConflictPaused, confirmations, sourceChanged, cancelSource, observed, adopt, wasRemoved, activityRecovery, ownsClosedActivity, authorizeObservation, reconcile, continueAfterManual, withManualRun, isTemporary: temporary, ownsInactive };
   }
   const api = { KEY, ALARM, RETRY_ALARM, INTERVAL, pageId, generating, createService };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

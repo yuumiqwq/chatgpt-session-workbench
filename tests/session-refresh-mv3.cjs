@@ -131,12 +131,14 @@ async function main() {
   });
   const version = await send('Browser.getVersion');
   const manifest=JSON.parse(await fs.readFile(path.join(extensionRoot,'manifest.json'),'utf8'));
+  const nameKey=/^__MSG_(\w+)__$/.exec(manifest.name)?.[1];
+  const extensionName=nameKey?JSON.parse(await fs.readFile(path.join(extensionRoot,'_locales',manifest.default_locale,'messages.json'),'utf8'))[nameKey].message:manifest.name;
   const target = await until(async () => {
     for(const candidate of (await send('Target.getTargets')).targetInfos.filter(t=>t.type==='service_worker'&&t.url.endsWith('/background.js'))) {
       const session=(await send('Target.attachToTarget',{targetId:candidate.targetId,flatten:true})).sessionId;
       try {
         await send('Runtime.enable',{},session);await send('Runtime.runIfWaitingForDebugger',{},session);
-        if(await runtime(session)(`globalThis.chrome?.runtime?.getManifest?.()?.name===${JSON.stringify(manifest.name)}`))return candidate;
+        if(await runtime(session)(`globalThis.chrome?.runtime?.getManifest?.()?.name===${JSON.stringify(extensionName)}`))return candidate;
       } finally {await send('Target.detachFromTarget',{sessionId:session});}
     }
     return null;
@@ -148,6 +150,12 @@ async function main() {
   // Fixture setup writes storage directly; wait for the real installation writes
   // to finish so that demo seeding cannot overwrite those out-of-queue fixtures.
   await until(() => worker("chrome.storage.local.get(['sessionBookmarksDemoSeed','sessionBookmarksOnboarding']).then(s=>s.sessionBookmarksDemoSeed===true && !!s.sessionBookmarksOnboarding)"), Boolean, 'installation initialization');
+  if (process.env.WORKBENCH_LIBRARIES === '1') {
+    report = await require('./libraries-browser.cjs').run({ send, runtime, until, worker, origin, chat, version });
+    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report));
+    return;
+  }
   if(process.env.WORKBENCH_HISTORY_REPLAY==='1'){report=await require('./work-history-replay-browser.cjs').run({send,runtime,until,worker,target,origin,output,version,extensionRoot});return;}
   if(process.env.WORKBENCH_REPLACED_DOCUMENT==='1'){report=await require('./replaced-document-browser.cjs').run({send,runtime,until,worker,target,origin,output,version,extensionRoot});return;}
   if(process.env.WORKBENCH_WORK_UNMOUNTED==='1'){report=await require('./work-unmounted-browser.cjs').run({send,runtime,until,worker,origin,output,version});return;}

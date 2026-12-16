@@ -59,7 +59,7 @@ function readWorkViewport(route, turnId, earlierTurns) {
       typeof answer.content !== 'string' || !/\S/.test(answer.content) ||
       !Number.isFinite(turn.workCompletedAtMs)) return snapshot;
   snapshot.rendered = {state:'complete', route, turnId, answer:answer.messageId, exchange:answer.turnExchangeId,
-    completedAt:Math.floor(turn.workCompletedAtMs)};
+    completedAt:Math.floor(turn.workCompletedAtMs), earlierTurns};
   return snapshot;
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = readWorkViewport;

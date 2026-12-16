@@ -63,6 +63,10 @@ $icons = Join-Path $RepositoryRoot 'icons'
 if (Test-Path -LiteralPath $icons -PathType Container) {
     Copy-Item -LiteralPath $icons -Destination (Join-Path $extension 'icons') -Recurse -Force
 }
+$locales = Join-Path $RepositoryRoot '_locales'
+if (Test-Path -LiteralPath $locales -PathType Container) {
+    Copy-Item -LiteralPath $locales -Destination (Join-Path $extension '_locales') -Recurse -Force
+}
 $tutorialAssets = Join-Path $RepositoryRoot 'assets\tutorial'
 if (Test-Path -LiteralPath $tutorialAssets -PathType Container) {
     New-Item -ItemType Directory -Path (Join-Path $extension 'assets') -Force | Out-Null

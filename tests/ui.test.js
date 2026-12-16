@@ -83,7 +83,7 @@ function panelFixture({ delaySelection = false, delayTabs = false, live = true, 
   vm.runInNewContext(source('panel.js'), { document, window, chrome: live ? api : undefined, BookmarkModel: M, BookmarkNavigation: N,
     BookmarkDiagnostics: require('../diagnostics.js'), BookmarkPanelDiagnostics: require('../panel-diagnostics.js'),
     getComputedStyle: node => ({ display: node.hidden ? 'none' : 'block', visibility: 'visible', getPropertyValue: () => '', ...node.style }),
-    BookmarkPreferences: require('../preferences.js'), BookmarkStatistics: require('../statistics.js'), BookmarkOnboarding: O,
+    BookmarkPreferences: require('../preferences.js'), BookmarkLibraries: require('../libraries.js'), BookmarkStatistics: require('../statistics.js'), BookmarkOnboarding: O,
     BookmarkTutorial: require('../tutorial.js'), BookmarkDots: Dots, BookmarkDotsGuide:DG, Date: class extends Date { static now() { return now(); } }, queueMicrotask,
     setTimeout(fn, delay) { const timer = setTimeout(fn, delay); timer.unref(); return timer; }, clearTimeout, console });
   return { document, api, stored, repo, guide, dots, reports, queries, creations, groupRequests, groupURLs, closes, release: () => release(), releaseTabs: () => { delayTabs = false; releaseTabs(); }, close: () => connections.forEach(p => p.disconnect()) };
@@ -142,6 +142,45 @@ test('0.4.23 archive detail uses edited values, retains failed form and restores
   assert.equal(get('editor').open, false); assert.equal(f.stored.sessionBookmarksRemoved.archive.length, 0);
   assert.equal(f.stored.sessionBookmarksSelectedCategory, 'a');
   assert.equal(f.document.querySelector('.bookmark-title').textContent, 'Restored title');
+});
+
+test('bookmark details can switch between ChatGPT and Codex without changing the bookmark placement', async t => {
+  const f = panelFixture(); t.after(f.close);
+  const get = id => f.document.getElementById(id);
+  const original = f.stored.sessionBookmarks.bookmarks[0];
+  await f.repo.dispatch('add', { url: chat(2), title: '伙伴', categoryId: 'b' });
+  await f.repo.dispatch('project-create', { name: '项目', sourceId: original.id, targetId: M.normalizeURL(chat(2)).id });
+  await f.repo.dispatch('reply-observe', { id: original.id, author: 'assistant', phase: 'complete', messageId: 'old-assistant',
+    userMessageId: 'old-user', userMessageIds: ['old-user'], observedAt: Date.now(), baseRevision: 0 });
+  await flush(); await get('filter-all').click();
+  const edit = () => f.document.querySelector('[aria-label="编辑收藏：保留"]').click();
+  const save = async url => {
+    const input = f.document.querySelector('[name="url"]');
+    assert.equal(input.readOnly, false); input.value = url;
+    await get('editor-form').emit('submit'); await flush();
+  };
+  const before = structuredClone(f.stored.sessionBookmarks);
+  const codex = 'codex://threads/33333333-2222-3333-4444-555555555555';
+  await edit(); await save('https://example.org/');
+  assert.match(get('dialog-error').textContent, /仅支持/);
+  assert.deepEqual(f.stored.sessionBookmarks, before);
+  await save(chat(2));
+  assert.match(get('dialog-error').textContent, /此链接已收藏/);
+  assert.deepEqual(f.stored.sessionBookmarks, before);
+  const find = () => f.stored.sessionBookmarks.bookmarks.find(b => b.title === original.title);
+  const projectURL = chat(1).replace('/c/', '/g/g-test/c/');
+  await save(projectURL);
+  assert.equal(find().url, projectURL);
+  assert.deepEqual(find().replyState, before.bookmarks.find(b => b.id === original.id).replyState);
+  await edit(); await save(codex);
+  const changed = find();
+  assert.equal(changed.id, M.normalizeURL(codex).id); assert.equal(changed.url, codex); assert.equal(changed.kind, 'codex');
+  assert.equal(changed.categoryId, original.categoryId); assert.equal(changed.createdAt, original.createdAt);
+  assert.equal(changed.projectId, before.bookmarks.find(b => b.id === original.id).projectId);
+  assert.equal(changed.replyState, undefined); assert.equal(f.document.querySelector('.reply-marker'), null);
+  await edit(); await save(chat(3));
+  assert.equal(find().url, chat(3)); assert.equal(find().kind, 'chatgpt'); assert.equal(find().projectId, changed.projectId);
+  assert.equal(f.stored.sessionBookmarks.bookmarks.length, 2); assert.deepEqual(f.closes, []);
 });
 
 test('0.4.23 independent archive drag restores without dispatching active move and reveals destination', async t => {

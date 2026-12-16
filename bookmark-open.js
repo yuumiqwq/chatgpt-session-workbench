@@ -53,7 +53,7 @@
       }
       openingTabs.set(id,{tabId:tab.id,windowId,url:ticket.url});
       let documentId,epoch=fresh?undefined:sourceEpoch(tab.id),contentId,routeEpoch;
-      let canceled=null,checking=false,phase='waiting-page',selectionIntent=null,interactionRetries=0;
+      let canceled=null,checking=false,phase='waiting-page',selectionIntent=null,selectionRetries=0;
       const cancel=reason=>{canceled ||= reason;};
       const subscriptions=[];
       const listen=(event,fn)=>{if(event?.addListener){event.addListener(fn);subscriptions.push([event,fn]);}};
@@ -102,11 +102,10 @@
           await record(id,result.accepted?'accepted':'unchanged',{tabId:tab.id});
           return {opened:true,recovery:result.accepted?'accepted':'unchanged'};
         }catch(error){
-          // A scroll or click can invalidate the first receipt without changing
-          // the chosen reply. Start a new transaction under the same click intent;
-          // it retains the original pair, document, revision and focus guards.
-          if(error.message==='selection-user-interaction' && !canceled && interactionRetries<3 && now()-ticket.at<28000){
-            interactionRetries++;await record(id,'retrying',{phase,reason:error.message});await wait(400);continue;
+          // Input and page updates can invalidate a receipt while the chosen
+          // reply stays the same. Keep the original click's pair and guards.
+          if(['selection-user-interaction','selection-layout-changed'].includes(error.message) && !canceled && selectionRetries<3 && now()-ticket.at<28000){
+            selectionRetries++;await record(id,'retrying',{phase,reason:error.message});await wait(400);continue;
           }
           await record(id,'deferred',{phase,reason:/^[a-z-]{1,60}$/.test(error.message)?error.message:
           ({'请仅保留一个该会话标签':'duplicate-user-tabs','页面已变化':'selection-source-changed','当前回复尚不可同步':'selection-receipt-invalid',

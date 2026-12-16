@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const M=require('../model.js'),{contentFixture,chat,uuid}=require('./chatgpt-fixture.cjs'),{event}=require('./dom-fixture.cjs');
 const id='chatgpt:'+uuid(90),url=chat(90),mid=n=>'work-'+uuid(n)+'-assistant';
 const settle=async(f,n=25)=>{for(let i=0;i<n;i++)await f.advance(100);};
-async function setup({phase='unresolved',bound=true,replay=false,mode='normal'}={}){
+async function setup({phase='unresolved',bound=true,replay=false,mode='normal',historyMode}={}){
  const state=M.addBookmark(M.emptyState(),{url,title:'Bound activity review'});
  state.bookmarks[0].replyState={author:'assistant',phase:'complete',messageId:mid(80),userMessageId:'work-'+uuid(80)+'-user',revision:24,observedAt:100};
  let tail;const f=await contentFixture({route:url,initial:{sessionBookmarks:state},beforeStart(g){tail=g.work(95,{controls:false,agent:true});g.composer('');}});
@@ -23,7 +23,13 @@ async function setup({phase='unresolved',bound=true,replay=false,mode='normal'}=
  const panel=await f.mountPanel();await settle(f);
  const diagnostics=()=>f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-diagnostics',action:'read'});
  if(replay)assert.equal((await diagnostics()).collection.snapshotReason,'known-user-replay');
- const send=f.chrome.tabs.sendMessage,set=f.chrome.storage.local.set;let prepares=0,accepts=0;
+ const send=f.chrome.tabs.sendMessage,set=f.chrome.storage.local.set;let prepares=0,accepts=0,history=null;
+ const execute=f.chrome.scripting.executeScript;
+ if(historyMode) f.chrome.scripting.executeScript=async details=>{
+  if(details.world==='MAIN' && details.args?.[2]===true)
+   return [{frameId:0,documentId:'browser-document',result:{view:history,requested:true}}];
+  return execute(details);
+ };
  const addStop=()=>f.node('button',{'aria-label':'停止'},'Stop',f.D.composer(f.document).closest('form'));
  if(mode==='stop')addStop();
  if(mode==='draft')f.D.composer(f.document).textContent='Unsent';
@@ -43,7 +49,14 @@ async function setup({phase='unresolved',bound=true,replay=false,mode='normal'}=
    await set(values);if(mode==='post-write-stop')addStop();return;
   }return set(values);
  };
- return {f,panel,diagnostics,counts:()=>({prepares,accepts})};
+ return {f,panel,diagnostics,counts:()=>({prepares,accepts}),async publishHistory(){
+  const turn=historyMode==='older-tail'?uuid(81):uuid(95), answer=uuid(195), exchange=uuid(205);
+  history={route:id,current:answer,latestPage:true,requestedAt:historyMode==='stale'?99:f.now(),
+   sequence:1,messages:[...(historyMode==='other-branch'?[]:[{id:uuid(80),role:'user'}]),
+    {id:turn,role:'user',exchange},{id:answer,parent:turn,role:'assistant',exchange,complete:true,publicAnswer:true}]};
+  await f.emitWindow('message',{source:f.window,origin:f.location.origin,data:{channel:'session-bookmarks-work-execution',route:id}});
+  await settle(f,70);
+ }};
 }
 async function click(f,panel){const done=panel.querySelector('.bookmark-link').click();await settle(f,340);await done;await settle(f);}
 for(const phase of ['running','unresolved'])for(const replay of [false,true])test('same-tab bound '+phase+' can recover an explicit completed pair, replay cache='+replay,async()=>{
@@ -69,6 +82,24 @@ for(const mode of ['passive','stop','draft','permission','peer','retired','pair-
  assert.equal(f.values.sessionBookmarksSelections?.length||0,0);
 });
 
+for(const historyMode of ['ordered-successor','older-tail','other-branch','stale']) {
+ test('passive recovery of a completed virtualized successor: '+historyMode,async()=>{
+  const {f,panel,publishHistory}=await setup({replay:true,historyMode});
+  assert.equal(panel.querySelector('.reply-marker'),null);
+  await publishHistory();
+  const bookmark=f.bookmark(90);
+  if(historyMode==='ordered-successor'){
+   assert.equal(bookmark.replyState.messageId,mid(95));
+   assert.equal(bookmark.activity,undefined);
+   assert.equal(panel.querySelector('.reply-marker')?.textContent,'!');
+   assert.equal((await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-refresh',action:'health'})).currentValid,true);
+  }else{
+   assert.equal(bookmark.replyState.messageId,mid(80));
+   assert.equal(bookmark.activity?.phase,'unresolved');
+   assert.equal(panel.querySelector('.reply-marker'),null);
+  }
+ });
+}
 test('incident r36: a matching completed pair with an unbound unresolved current-document activity can be explicitly confirmed',async()=>{
  const state=M.addBookmark(M.emptyState(),{url,title:'Matching completed incident'});
  state.bookmarks[0].replyState={author:'assistant',phase:'complete',messageId:mid(95),userMessageId:'work-'+uuid(95)+'-user',revision:36,observedAt:100};

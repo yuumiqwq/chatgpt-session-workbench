@@ -20,6 +20,7 @@
       const createdAt=typeof m.create_time==='number'?Math.floor(m.create_time*1000):null;
       seen.add(id);messages.push({id,parent,exchange,working,role:['user','assistant','tool','system'].includes(m.author?.role)?m.author.role:null,
         complete:m.status==='finished_successfully'&&m.end_turn===true,
+        ...(m.author?.role==='user'&&Number.isSafeInteger(createdAt)&&createdAt>0?{userCreatedAt:createdAt}:{}),
         ...(currentAssistant&&m.status==='in_progress'?{inProgress:true}:{}),
         ...(publicAnswer?{publicAnswer:true,...(Number.isSafeInteger(createdAt)&&createdAt>0?{answerCreatedAt:createdAt}:{})}:{})});
     }
@@ -109,22 +110,20 @@
       !history.retiredMessageIds?.some(id=>[user,history.userMessageId,renderId,answer].includes(id));
     const recent=at=>Number.isSafeInteger(at) && at>=floor && at<=now;
     const renderedFinal=rendered?.state==='complete' && rendered.route===route && rendered.turnId===user && belongs(rendered.answer) &&
-      uuid(rendered.exchange) && recent(rendered.completedAt);
+      uuid(rendered.exchange) && recent(rendered.completedAt) && earlierTurns.every((id,i)=>rendered.earlierTurns?.[i]===id);
     let serverAnswer=null;
     if (view?.route===route && Number.isSafeInteger(view.sequence) && view.sequence>0 && recent(view.requestedAt)) {
       serverAnswer=terminalTurn(view,user);
-      if (serverAnswer && earlierTurns.length) {
-        const start=view.messages.findIndex(m=>m.id===user);
-        const prior=new Set(view.messages.slice(0,start).filter(m=>m.role==='user').map(m=>m.id));
-        if (!earlierTurns.every(id=>prior.has(id))) serverAnswer=null;
-      }
       if (serverAnswer && belongs(serverAnswer)) {
         const answer=view.messages.at(-1);
         if (renderedFinal && (serverAnswer!==rendered.answer || answer.exchange!==rendered.exchange)) return null;
-        // A final message allocated before Stop first appeared needs either a
-        // later in-progress receipt or the renderer's own completion timestamp.
-        if (recent(answer.answerCreatedAt) || recent(view.inProgressRequestedAt))
-          return {answer:serverAnswer,sequence:view.sequence,source:'history'};
+        const start=view.messages.findIndex(m=>m.id===user);
+        const prior=new Set(view.messages.slice(0,start).filter(m=>m.role==='user').map(m=>m.id));
+        // A history page can confirm the reply on its own if it also contains
+        // the preceding viewport turns. Short pages can corroborate a render
+        // that already verified those turns in the committed transcript.
+        if (earlierTurns.every(id=>prior.has(id)) && (recent(answer.answerCreatedAt) || recent(view.inProgressRequestedAt)))
+          return {answer:serverAnswer,exchange:answer.exchange,sequence:view.sequence,source:'history'};
       }
     }
     if (!renderedFinal) return null;

@@ -37,7 +37,8 @@ function worker(initial,withAlarms=false) {
   const context = vm.createContext({ chrome, console, crypto, URL, setTimeout, clearTimeout, structuredClone });
   context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context));
   vm.runInContext(fs.readFileSync(path.join(root, 'background.js'), 'utf8'), context);
-  return { chrome, listeners, behavior, values, writes, liveTabs, defaultGet: chrome.tabs.get, evaluate: expression => vm.runInContext(expression, context) };
+  return { chrome, listeners, behavior, values, writes, liveTabs, ready: vm.runInContext('defaultWorkbench.ready', context),
+    defaultGet: chrome.tabs.get, evaluate: expression => vm.runInContext(expression, context) };
 }
 
 test('a lifecycle protection failure does not stop the periodic reply collector',async()=>{
@@ -59,7 +60,7 @@ test('后台启动、安装与浏览器启动均设置工具栏打开原生侧�
   assert.equal(manifest.action.default_popup, undefined);
   assert.deepEqual(manifest.host_permissions, ['https://chatgpt.com/*']);
   assert.deepEqual(manifest.content_scripts, [{matches:['https://chatgpt.com/*'],js:['network-metadata.js','work-execution.js','work-execution-page.js'],run_at:'document_start',world:'MAIN',all_frames:false},
-    { matches: ['https://chatgpt.com/*'], js: ['work-execution.js', 'model.js', 'collection-lifecycle.js', 'chatgpt-dom.js', 'statistics.js', 'onboarding.js', 'quick-button.js', 'quick-guide.js', 'diagnostics.js', 'content.js'], run_at: 'document_idle', all_frames: false },
+    { matches: ['https://chatgpt.com/*'], js: ['work-execution.js', 'model.js', 'libraries.js', 'collection-lifecycle.js', 'chatgpt-dom.js', 'statistics.js', 'onboarding.js', 'quick-button.js', 'quick-guide.js', 'diagnostics.js', 'content.js'], run_at: 'document_idle', all_frames: false },
     { matches: ['https://chatgpt.com/*'], exclude_matches: ['https://chatgpt.com/settings*'], js: ['dots-unread.js'], run_at: 'document_idle', all_frames: false }]);
 });
 
@@ -255,7 +256,7 @@ test('065 startup, install and update defer pending checks; and owned popup wind
     closedWatch.ownsWindow=id=>id===999;
     closedWatch.windowChanged=async(w,focused)=>{focused?calls.focus++:calls.bounds++};
     closedWatch.windowCreated=async()=>{calls.created++};
-    notifyTutorial=async()=>{calls.ui++};`);
+    onboarding.ownerWindow=async()=>{calls.ui++;return null};`);
   await w.listeners.startup();
   await w.listeners.installed({ reason: 'update' }); assert.equal(w.evaluate('calls.startup'), 2);
   await w.listeners.installed({ reason: 'install' });
@@ -315,6 +316,7 @@ test('已有类别、项目、标题及时间在重复快捷收藏后逐字段�
 
 test('拒绝伪造 sender、子帧、协议域名路径绕过、任意操作和过时路由', async () => {
   const w = worker();
+  await w.ready;
   const valid = contentSender();
   const invalid = [
     { ...valid, id: 'other' }, { ...valid, frameId: 1 }, { ...valid, frameId: undefined },
@@ -353,10 +355,36 @@ function categorized() {
   return M.createCategory(M.createCategory(M.emptyState(), { id: 'a', name: '甲' }), { id: 'b', name: '乙' });
 }
 
-test('Dots request arriving before panel registration gets an explicit no-effect response', () => {
+test('manual libraries preserve the default, isolate bookmarks and archives, and reject stale panel writes', async () => {
+  const M = require('../model.js');
+  const first = M.addBookmark(categorized(), { url: chat, title: '默认库收藏', categoryId: 'a' });
+  const w = worker(first);
+  await w.ready;
+  const sender = { id: w.chrome.runtime.id, url: w.chrome.runtime.getURL('panel.html') };
+  const request = (action, payload, libraryRevision = 0) => new Promise(resolve => {
+    w.listeners.message({ channel: 'session-bookmarks', action, payload, libraryRevision }, sender, resolve);
+  });
+  const created = await request('library-create', { name: '第二个账号' });
+  assert.equal(created.ok, true);
+  assert.equal(created.registry.items[0].name, '默认库');
+  assert.equal((await request('load', {}, 1)).state.bookmarks.length, 0);
+  assert.equal((await request('add', { url: other, title: '过时请求' })).ok, false);
+  assert.equal((await request('add', { url: other, title: '新库收藏' }, 1)).ok, true);
+  await request('remove', { id: M.normalizeURL(other).id }, 1);
+  assert.equal((await request('archive-load', {}, 1)).archive.length, 1);
+  await request('library-select', { id: 'default' }, 1);
+  assert.equal((await request('load', {}, 2)).state.bookmarks[0].title, '默认库收藏');
+  assert.equal((await request('archive-load', {}, 2)).archive.length, 0);
+  assert.deepEqual(w.values.sessionBookmarks, first);
+  await request('library-select', { id: created.registry.activeId }, 2);
+  assert.equal((await request('archive-load', {}, 3)).archive[0].title, '新库收藏');
+});
+
+test('Dots request arriving before panel registration gets an explicit no-effect response', async () => {
   const w = worker(), sender = { id: w.chrome.runtime.id, url: w.chrome.runtime.getURL('panel.html'), documentId: 'panel-document' };
   let reply;
   w.chrome.tabs.create = async () => assert.fail('unregistered request must have no effect');
+  await w.ready;
   w.listeners.message({ channel: 'session-bookmarks', action: 'dots-open', payload: { windowId: 7 } },sender,value => { reply = value; });
   assert.equal(reply?.code,'panel-not-registered');
   assert.equal(reply?.ok,false);
@@ -540,6 +568,7 @@ test('后台分组与设置仅接受可信面板，URL/window 取真实标签，
   w.chrome.tabs.get = async id => ({ id, url: chat, windowId: 7, groupId: -1 });
   w.chrome.tabs.group = async options => { grouped.push(structuredClone(options)); return 9; };
   w.chrome.tabGroups = { async query() { return []; }, async update(id, options) { renamed.push([id, structuredClone(options)]); } };
+  await w.ready;
   const sender = { id: w.chrome.runtime.id, url: w.chrome.runtime.getURL('panel.html') };
   const dispatch = (action, payload) => new Promise(resolve => assert.equal(w.listeners.message({ channel: 'session-bookmarks', action, payload }, sender, result => resolve(structuredClone(result))), true));
   for (const action of ['group-created-tab', 'auto-group-get', 'auto-group-set']) {
@@ -579,6 +608,7 @@ test('048 refresh requires an authenticated live panel and preserves previously 
     replyState: initial.bookmarks[0].replyState });
   const message = { channel: 'session-bookmarks', action: 'refresh-sessions', payload: { windowId: 1, scope: 'all' } };
   const sender = { id: w.chrome.runtime.id, url: w.chrome.runtime.getURL('panel.html') };
+  await w.ready;
   assert.equal(w.listeners.message(message, { ...sender, url: chat }, () => assert.fail()), false);
   assert.equal(w.listeners.message({ ...message, payload: { windowId: 2, scope: 'all' } }, sender, () => assert.fail()), false);
   const result = await new Promise(resolve => assert.equal(w.listeners.message(message, sender, resolve), true));

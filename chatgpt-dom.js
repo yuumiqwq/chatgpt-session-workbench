@@ -557,7 +557,7 @@
     const realMessageId=realId(last),realUserMessageId=realId(user);
     return realMessageId&&realUserMessageId===pair.turnId?{...pair,realMessageId,realUserMessageId}:null;
   }
-  function replacementHead(document, route, entries = messages(document)) {
+  function replacementHead(document, route, entries = messages(document), departed = false) {
     const pair = currentSelection(document, entries);
     if (!pair) return null;
     const scope = conversationScope(document), primary = scope.primary, tail = logicalTail(document, entries);
@@ -568,9 +568,20 @@
     if ([...document.querySelectorAll('dialog[open], [role="dialog"]')].some(node =>
         currentConversation(node,scope) && rendered(node,true) && !node.closest('pre, code, blockquote'))) return null;
     const signals = '[data-talvt-turn-state], ' + MESSAGE_BUSY;
-    if ([...document.querySelectorAll(signals)].some(node => currentConversation(node,scope) && rendered(node,true) &&
-        (node.getAttribute('data-talvt-turn-state') !== 'complete' || node.matches(MESSAGE_BUSY)) &&
-        !node.closest('pre, code, blockquote') && node.closest('[data-turn-key], [data-chatgpt-conversation-selection-target]'))) return null;
+    const historicalProgress = [];
+    for (const node of document.querySelectorAll(signals)) {
+      if (!currentConversation(node,scope) || !rendered(node,true) || node.closest('pre, code, blockquote') ||
+          !node.closest('[data-turn-key], [data-chatgpt-conversation-selection-target]')) continue;
+      if (node.matches(MESSAGE_BUSY)) return null;
+      const state = node.getAttribute('data-talvt-turn-state');
+      if (state === 'complete') continue;
+      const key = node.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.toLowerCase();
+      // Work may retain an earlier turn's state attribute after reopening.
+      // The worker must establish its position in the current server history.
+      if (!departed || state !== 'in_progress' || !primary?.transcript.contains(node) ||
+          !UUID.test(key || '') || key === pair.turnId || historicalProgress.includes(key) || historicalProgress.length >= 256) return null;
+      historicalProgress.push(key);
+    }
     const viewport = recoveryScrollTarget(document, route);
     const bounds = viewport?.getBoundingClientRect(), turn = tail.turn.getBoundingClientRect();
     const atEnd = Boolean(primary && viewport?.contains(primary.transcript) && viewport.clientHeight > 0 &&
@@ -578,7 +589,7 @@
       turn.bottom > bounds.top && turn.top < bounds.bottom);
     const indexed = executionPair(document,entries,pair);
     return {turnId:pair.turnId, messageId:pair.messageId, userMessageId:pair.userMessageId,
-      realMessageId:tail.realId || indexed?.realMessageId || null, atEnd};
+      realMessageId:tail.realId || indexed?.realMessageId || null, atEnd, historicalProgress};
   }
   // An activity can lag behind reply history by an entire Work turn. Retire it
   // only with two unique mounted pairs in order and a finished current tail.

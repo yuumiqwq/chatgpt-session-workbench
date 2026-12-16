@@ -19,7 +19,10 @@ test('060 tutorial bodies preserve approved text and the requested close/new spl
   assert.equal(steps.length, 10);
 });
 test('058 toolbar tooltip 01 is exact approved copy', () => {
-  assert.equal(JSON.parse(fs.readFileSync('manifest.json')).action.default_title, '客服工作台');
+  const manifest = JSON.parse(fs.readFileSync('manifest.json'));
+  const messages = JSON.parse(fs.readFileSync(`_locales/${manifest.default_locale}/messages.json`));
+  const key = /^__MSG_(\w+)__$/.exec(manifest.action.default_title)?.[1];
+  assert.equal(key ? messages[key].message : manifest.action.default_title, '工作台');
 });
 test('058 Codex assets exist and Windows build includes the complete tutorial directory', () => {
   for (const image of steps.find(step => step.id === 'codex').images) {

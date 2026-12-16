@@ -148,7 +148,7 @@
       action:choose(value.action,['none','health','rescan','reload-pending','reload-blocked','reload-requested','navigate-requested']),
       result:choose(value.result,['refreshed','foreground','skipped','failed']),reason:autoReasons.has(value.reason)?value.reason:null,
       ...(value.reason==='background-selection-rejected'?{code:choose(value.code,['selection-source-changed','selection-document-changed',
-        'selection-source-returned','selection-dom-changed','selection-user-interaction','selection-not-ready','selection-receipt-invalid','selection-read-timeout','selection-rejected'])}:{}),
+        'selection-source-returned','selection-dom-changed','selection-layout-changed','selection-user-interaction','selection-not-ready','selection-receipt-invalid','selection-read-timeout','selection-rejected'])}:{}),
       guard:g?{at:integer(g.at),active:bool(g.active),windowFocused:bool(g.windowFocused),windowId:integer(g.windowId),interaction:bool(g.interaction),
         decision:choose(g.decision,['background','foreground','guard-unavailable','window-interaction','document-changed','not-readable',
           'manual-refresh-running','owned-minimized-blank','owned-background-blank','interaction-or-ownership-changed'])}:null};
@@ -451,7 +451,7 @@
         textCount:integer(c?.textCount),ariaCounts:ints(c?.ariaCounts),numericLeaves:ints(c?.numericLeaves)}))};
   }
   const reconciliation=value=>['manual-selection','selection-not-ready','selection-document-changed','selection-source-changed',
-    'selection-receipt-invalid','selection-dom-changed','selection-user-interaction','selection-read-timeout','selection-rejected'].includes(value)?value:null;
+    'selection-receipt-invalid','selection-dom-changed','selection-layout-changed','selection-user-interaction','selection-read-timeout','selection-rejected'].includes(value)?value:null;
   const confirmationFailure=value=>['source-canceled','source-peer-changed','source-tab-changed','source-active','source-route-changed',
     'source-loading','source-resumed','source-window-unavailable','source-document-changed','receipt-packet-invalid','receipt-state-changed',
     'source-observation-changed'].includes(value)?value:null;

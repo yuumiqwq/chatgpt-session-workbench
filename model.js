@@ -171,7 +171,17 @@
     const title = label(input.title, '收藏名称');
     const category = ensureCategory(state, input.categoryId);
     const project = resolveProject(state, input, category, previous);
-    return pruneProjects({ ...state, bookmarks: state.bookmarks.map(b => b.id === input.id ? { ...b, title, categoryId: category, projectId: project, updatedAt: now } : b) });
+    const fields = { title, categoryId: category, projectId: project, updatedAt: now };
+    let updated = { ...previous, ...fields };
+    if (input.url !== undefined) {
+      if (!isConversation(previous)) throw new Error('此收藏的链接不可修改。');
+      if (input.previousURL !== undefined && input.previousURL !== previous.url) throw new Error('收藏链接已变更，请重新打开详情。');
+      const link = normalizeURL(input.url);
+      if (link.id !== previous.id && state.bookmarks.some(bookmark => bookmark.id === link.id)) throw new Error('此链接已收藏。');
+      // A different conversation keeps the bookmark placement, but starts with its own state.
+      updated = link.id === previous.id ? { ...updated, ...link } : { ...link, ...fields, createdAt: previous.createdAt };
+    }
+    return pruneProjects({ ...state, bookmarks: state.bookmarks.map(b => b === previous ? updated : b) });
   }
   function createCategory(state, input) {
     if (state.categories.length >= MAX_CATEGORIES) throw new Error('类别数量已达上限。');
@@ -430,13 +440,28 @@
       ['running','unresolved'].includes(activity.phase) &&
       (activity.source.tabId===tabId || !activity.messageId && sameActivity(activity,departedActivity));
   }
-  function replacedUnboundActivity(activity, history, tabId, documentId) {
-    return Boolean(activity && !activity.messageId && !activity.permissionToken && ['running','unresolved'].includes(activity.phase) &&
-      activity.source.tabId === tabId && documentId && activity.source.documentId !== documentId &&
+  function recoverableWorkActivity(activity, history) {
+    return Boolean(activity && !activity.permissionToken && ['running','unresolved'].includes(activity.phase) &&
       history?.author === 'assistant' && history.phase === 'complete' && activity.baseReplyRevision === history.revision &&
       new RegExp('^work-' + UUID + '-assistant$', 'i').test(history.messageId) &&
       history.userMessageId === history.messageId.replace(/-assistant$/, '-user') &&
       !history.retiredMessageIds?.some(id => id === history.messageId || id === history.userMessageId));
+  }
+  function replacedUnboundActivity(activity, history, tabId, documentId) {
+    return recoverableWorkActivity(activity, history) && activity.source.tabId === tabId && !activity.messageId &&
+      Boolean(documentId && activity.source.documentId !== documentId);
+  }
+  function recoverableBoundActivity(activity, history) {
+    return recoverableWorkActivity(activity, history) && activity.phase === 'unresolved' &&
+      activity.messageId === history.messageId;
+  }
+  function recoverableWorkUserActivity(activity, history) {
+    const answer = history?.messageId?.replace(/-user$/, '-assistant');
+    return Boolean(activity && !activity.permissionToken && ['running','unresolved'].includes(activity.phase) &&
+      history?.author === 'user' && history.phase === 'complete' && activity.baseReplyRevision === history.revision &&
+      new RegExp('^work-' + UUID + '-user$', 'i').test(history.messageId) && history.userMessageId === history.messageId &&
+      (!activity.messageId || activity.messageId === answer) &&
+      !history.retiredMessageIds?.some(id => id === history.messageId || id === answer));
   }
   function sessionReceiptMatches(bookmark, receipt) {
     const history=bookmark?.replyState;
@@ -484,11 +509,31 @@
       const activity=bookmark.activity, proof=input.activitySuccessor, evidence=normalizeEvidence(input.evidence);
       if (input.replacementSource) {
         const saved = bookmark.replyState, source = input.replacementSource;
-        if (!replacedUnboundActivity(activity,saved,input.sourceTabId,source.documentId) ||
-            !source.browserDocumentId || source.browserDocumentId === activity.source.browserDocumentId ||
-            !sameActivity(activity,input.activityBasis) || input.baseRevision !== saved.revision ||
-            !['author','phase','messageId','userMessageId'].every(k => input[k] === saved[k]))
+        const successor = source.successor === true;
+        const userCompletion = successor && recoverableWorkUserActivity(activity,saved) && input.userMessageId === saved.userMessageId;
+        const eligible = successor ? (recoverableBoundActivity(activity,saved) || userCompletion) &&
+          (activity.source.tabId === input.sourceTabId || sameActivity(activity,source.departedActivity)) :
+          replacedUnboundActivity(activity,saved,input.sourceTabId,source.documentId);
+        if (!eligible || !source.documentId || !source.browserDocumentId ||
+            !sameActivity(activity,input.activityBasis) || input.baseRevision !== saved.revision)
           return {accepted:false, current:bookmark, reason:'activity-stale-source'};
+        const sameDocument = source.documentId === activity.source.documentId;
+        if (sameDocument !== (source.browserDocumentId === activity.source.browserDocumentId) ||
+            sameDocument && (!successor || userCompletion || activity.source.tabId !== input.sourceTabId || evidence?.routeEpoch !== activity.source.routeEpoch))
+          return {accepted:false, current:bookmark, reason:'activity-stale-source'};
+        if (successor) {
+          const pair = input.author === 'assistant' && input.phase === 'complete' &&
+            new RegExp('^work-' + UUID + '-assistant$', 'i').test(input.messageId || '') &&
+            input.userMessageId === input.messageId.replace(/-assistant$/, '-user') && input.messageId !== saved.messageId;
+          if (!pair || evidence?.documentId !== source.documentId) return {accepted:false,current:bookmark,reason:'unproven-message-order'};
+          const result = reduceReply(saved, {...input,userMessageIds:[saved.userMessageId,input.userMessageId]}, true);
+          if (!result.accepted) return {...result,current:bookmark};
+          const current = {...bookmark,replyState:result.current};
+          delete current.activity;
+          return {...result,current};
+        }
+        if (!['author','phase','messageId','userMessageId'].every(k => input[k] === saved[k]))
+          return {accepted:false,current:bookmark,reason:'activity-stale-source'};
         // The saved reply itself was correct. Advance its revision to retire only the old overlay.
         const current = {...bookmark, replyState:{...saved, revision:saved.revision+1}};
         delete current.activity;
@@ -752,7 +797,7 @@
     return [...state.categories];
   }
   const api = { VERSION, REMOVED, emptyState, demoState, demoLink, isConversation, label, normalizeURL, normalizeDotsURL, isDotsPage, normalizeDotsBinding, normalizeArchive, mergeArchive, normalizeState, addBookmark, updateBookmark, moveBookmark, removeBookmark, createCategory, reorderCategory, renameCategory, deleteCategory, createProject, joinProject, renameProject, dissolveProject, detachBookmark, mergeImport, sortedBookmarks, sortedCategories, conversationActivity, normalizeReplyState, observeReply, awaitingReply, awaitingPermission, replyCounts };
-  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
+  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkUserActivity, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BookmarkModel = Object.freeze(api);
 })(globalThis);

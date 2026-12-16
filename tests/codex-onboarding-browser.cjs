@@ -117,6 +117,19 @@ async function run({ send, runtime, until, worker, origin, output, version, exte
   await until(() => worker(`repository.dispatch('load').then(r=>r.state.bookmarks.find(item=>item.id==='codex:${b}')?.title)`), title => title === '工作台标题', 'save pasted link and custom title');
   await until(() => panel(`!document.querySelector('#editor').open`), Boolean, 'pasted link editor closes');
   checks.push('an already connected host skips setup, a result can be chosen with the keyboard, and a pasted link saves directly with a custom title');
+  const editedBookmark = () => worker(`repository.dispatch('load').then(r=>r.state.bookmarks.find(b=>b.title==='工作台标题'))`);
+  const original = await editedBookmark();
+  for (const [kind, url] of [['chatgpt', 'https://chatgpt.com/c/' + a], ['codex', 'codex://threads/' + b]]) {
+    await click('[aria-label="编辑收藏：工作台标题"]');
+    assert.equal(await panel(`document.querySelector('#editor [name="url"]').readOnly`), false);
+    await panel(`document.querySelector('#editor [name="url"]').value=${JSON.stringify(url)}`);
+    await click('#save-button');
+    const saved = await until(editedBookmark, bookmark => bookmark?.url === url, `edit link to ${kind}`);
+    assert.equal(saved.kind, kind); assert.equal(saved.categoryId, original.categoryId);
+    assert.equal(saved.createdAt, original.createdAt);
+    await until(() => panel(`!document.querySelector('#editor').open`), Boolean, 'edit closes');
+  }
+  checks.push('the real details form converts a saved link in either direction and preserves its title and category');
   await worker('connectorFixture.connected=false;connectorFixture.ports.forEach(port=>port.disconnect())');
   await click('#add-codex');
   await until(() => panel(`document.querySelector('#codex-connector').open`), Boolean, 'disconnected setup');

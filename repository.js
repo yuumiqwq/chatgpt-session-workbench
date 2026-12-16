@@ -11,7 +11,9 @@
   const SELECTION_HISTORY = 'sessionBookmarksSelections';
   const COLLECTION_EPOCH = 'sessionBookmarksCollectionEpoch';
   const activeState = state => { const { archive, ...active } = state; return active; };
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const stableJSON = value => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item) ?
+    Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  const equal = (a, b) => stableJSON(a) === stableJSON(b);
   function createRepository(storage, { onProjection = () => {} } = {}) {
     let queue = Promise.resolve();
     const projections = new Map();
@@ -247,6 +249,7 @@
             // undo only our exact value if its source changed during persistence.
             if (authorizeReply) {
               try { await authorizeReply({ stage: 'committed', previousRevision: entry.replyState?.revision || 0,
+                previousActivity: entry.activity || null,
                 current: state.bookmarks.find(b => b.id === payload.id).replyState }); }
               catch (error) {
                 const actual = (await storage.get(KEY))[KEY];

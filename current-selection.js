@@ -46,7 +46,7 @@
              intent && frame.documentId!==intent.browserDocumentId)throw Error('页面已变化');
           browserDocumentId=frame.documentId;
           const result=await timeout(browser.tabs.sendMessage(tab.id,{channel:'session-bookmarks-refresh',action:receipt?'selection-verify':'selection-prepare',id:link.id,requestId}));
-          if (['selection-dom-changed','selection-user-interaction'].includes(result?.selectionError)) throw Error(result.selectionError);
+          if (['selection-dom-changed','selection-layout-changed','selection-user-interaction'].includes(result?.selectionError)) throw Error(result.selectionError);
           if(!result || result.requestId!==requestId || result.id!==link.id || !result.documentId ||
              !Number.isSafeInteger(result.routeEpoch) || !Number.isSafeInteger(result.sequence) ||
              now()-result.sampledAt>6000 || result.sampledAt>now() || result.author!=='assistant' || result.phase!=='complete' ||
