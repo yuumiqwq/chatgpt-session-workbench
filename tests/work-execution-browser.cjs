@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const uuid=n=>String(n).padStart(8,'0')+'-abcd-4000-8000-123456789abc',url=n=>'https://chatgpt.com/c/'+uuid(n);
-const uid=n=>'work-'+uuid(n)+'-user',mid=n=>'work-'+uuid(n)+'-assistant',modes=new Map([[60,'complete'],[61,'foreign'],[62,'pending']]);
+const uid=n=>'work-'+uuid(n)+'-user',mid=n=>'work-'+uuid(n)+'-assistant',modes=new Map([[60,'complete'],[61,'foreign'],[62,'pending'],[63,'collapsed']]);
 function payload(n){
  const exchange=uuid(90),make=(id,role,parent)=>({id:uuid(id),author:{role},status:'finished_successfully',end_turn:role==='assistant',
   content:{parts:['Private test content']},metadata:{parent_id:parent?uuid(parent):null,turn_exchange_id:exchange,working_turn_id:exchange}});
@@ -16,7 +16,8 @@ function serve(req,res){
   res.writeHead(modes.get(n)==='unavailable'?503:200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(payload(n)));return true;}
  const n=[...modes.keys()].find(n=>req.url.startsWith('/c/'+uuid(n)));if(!n)return false;
  res.writeHead(200,{'content-type':'text/html;charset=utf-8','cache-control':'no-store'});
- res.end(`<!doctype html><main><div data-turn-key="${uuid(1)}"><div data-talvt-turn-state="complete"><section><h4>You said:</h4><div class="group/user-message" data-chatgpt-search-message-ids="${uuid(1)}"><div class="w-full" data-content-search-unit-key="fallback-turn-1:0:user">Initial question</div></div></section><section data-content-search-unit-key="fallback-turn-1:2:assistant" data-chatgpt-search-message-ids="${uuid(1001)} ${uuid(1001)}"><h4 data-conversation-role="assistant">ChatGPT said:</h4><div>Final response including the supplemental question</div></section></div></div></main><form><textarea id="prompt-textarea"></textarea><button aria-label="发送消息" type="submit">Send</button></form><script>window.readSnapshot=()=>fetch('/backend-api/conversations/${uuid(n)}?num_turns=10&include_has_versions=true').then(r=>r.json());readSnapshot();</script>`);return true;
+ const supplemental=n===63?`<section><h4 data-conversation-role="user">You said:</h4><div class="group/user-message" data-chatgpt-search-message-ids="${uuid(2)}" data-chatgpt-search-unit-key="${uuid(1)}:4:user"><div class="w-full" data-content-search-unit-key="${uuid(1)}:4:user">Supplemental question</div></div></section>`:'';
+ res.end(`<!doctype html><main><div data-turn-key="${uuid(1)}"><div data-talvt-turn-state="complete"><section><h4>You said:</h4><div class="group/user-message" data-chatgpt-search-message-ids="${uuid(1)}"><div class="w-full" data-content-search-unit-key="fallback-turn-1:0:user">Initial question</div></div></section>${supplemental}<section data-content-search-unit-key="fallback-turn-1:2:assistant" data-chatgpt-search-message-ids="${uuid(1001)} ${uuid(1001)}"><h4 data-conversation-role="assistant">ChatGPT said:</h4><div>Final response including the supplemental question</div></section></div></div></main><form><textarea id="prompt-textarea"></textarea><button aria-label="发送消息" type="submit">Send</button></form><script>window.readSnapshot=()=>fetch('/backend-api/conversations/${uuid(n)}?num_turns=10&include_has_versions=true').then(r=>r.json());readSnapshot();</script>`);return true;
 }
 async function run({send,runtime,until,worker,origin,output,version}){
  const checks=[],timings=[];
@@ -24,7 +25,7 @@ async function run({send,runtime,until,worker,origin,output,version}){
  await worker(`chrome.tabs.create({url:'${origin}/panel.html',active:true})`);
  const pt=await until(async()=>(await send('Target.getTargets')).targetInfos.find(t=>t.url===origin+'/panel.html'),Boolean,'panel');
  const panel=runtime((await send('Target.attachToTarget',{targetId:pt.targetId,flatten:true})).sessionId);
- for(const n of [60,61,62]){
+ for(const n of [60,61,62,63]){
   await worker(`chrome.storage.local.set({sessionBookmarks:(()=>{const s=BookmarkModel.addBookmark(BookmarkModel.emptyState(),{url:'${url(n)}',title:'Supplemental message'});s.bookmarks[0].replyState={author:'user',phase:'complete',revision:86,observedAt:100,messageId:'${uid(2)}',userMessageId:'${uid(2)}',retiredMessageIds:['${mid(1)}','${uid(1)}']};return s;})()})`);
   const tab=await worker(`chrome.tabs.create({url:'${url(n)}',active:false})`);
   const target=await until(async()=>(await send('Target.getTargets')).targetInfos.find(t=>t.url===url(n)),Boolean,'source');
@@ -56,8 +57,8 @@ async function run({send,runtime,until,worker,origin,output,version}){
   const diagnostic=await worker(`chrome.tabs.sendMessage(${tab.id},{channel:'session-bookmarks-diagnostics',action:'read'})`);
   assert.equal(diagnostic.tail.messageId,uuid(1001));assert.equal(diagnostic.collection.workExecution.exchangeId,uuid(90));
   assert.deepEqual((await read()).replyState.retiredMessageIds,[mid(1),uid(1)]);
-  timings.push({case:n,ms:Date.now()-started});checks.push(n===60?'r86 incident repairs from real intercepted response while hidden':'late response wakes hidden collector despite delayed page timers');
-  if(n===60){
+  timings.push({case:n,ms:Date.now()-started});checks.push(n===63?'collapsed supplemental user restores red in a hidden tab':n===60?'r86 incident repairs from real intercepted response while hidden':'late response wakes hidden collector despite delayed page timers');
+  if(n===60||n===63){
    modes.set(n,'unavailable');await worker(`chrome.tabs.reload(${tab.id})`);
    await until(()=>page('performance.timeOrigin'),time=>time!==before.timeOrigin,'owned test reload');
    await until(health,h=>h.currentValid&&h.storedRevision===87,'persisted association after reload');

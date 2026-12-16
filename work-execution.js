@@ -36,7 +36,7 @@
   function matches(proof,pair){
     return !!normalize(proof)&&pair?.phase==='complete'&&pair.author==='assistant'&&pair.turnId===proof.turnId&&
       pair.messageId==='work-'+proof.turnId+'-assistant'&&pair.userMessageId==='work-'+proof.turnId+'-user'&&
-      pair.realUserMessageId===proof.turnId&&pair.realMessageId===proof.messageId;
+      [proof.turnId,proof.userMessageId.slice(5,-5)].includes(pair.realUserMessageId)&&pair.realMessageId===proof.messageId;
   }
   function completion(view,pair,userMessageId){
     const user=typeof userMessageId==='string'&&/^work-[0-9a-f-]{36}-user$/.test(userMessageId)?uuid(userMessageId.slice(5,-5)):null;

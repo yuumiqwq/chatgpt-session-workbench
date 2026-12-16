@@ -5,7 +5,7 @@
     const expectedURL = globalThis.__workbenchRecoveryURL; delete globalThis.__workbenchRecoveryURL;
     if (location.href !== expectedURL) return;
   }
-  const VERSION = '0.4.69';
+  const VERSION = '0.4.70';
   const L = globalThis.BookmarkLibraries;
   const storageChanged = (changes, ...names) => L?.collectionChanged(changes, names) ?? names.some(name => Boolean(changes[name]));
   if (globalThis.__workbenchReceiver?.version === VERSION) {

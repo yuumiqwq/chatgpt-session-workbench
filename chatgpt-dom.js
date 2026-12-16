@@ -545,8 +545,12 @@
     // structural wrappers beside the role heading, never IDs inside reply text.
     const realId=item=>{
       if(item?.realId)return item.realId;
-      const group=item?.node?.parentElement;
-      if(!group||group.firstElementChild!==item.node||group.parentElement?.closest(WORK_BODY))return null;
+      // Supplemental users share the turn key but keep their own indexed ID
+      // on the user bubble beside the heading.
+      const userGroup=item?.author==='user' && item.body===item.node?.nextElementSibling &&
+        item.body?.matches('[class~="group/user-message"]');
+      const group=userGroup?item.body:item?.node?.parentElement;
+      if(!group||!userGroup&&group.firstElementChild!==item.node||group.parentElement?.closest(WORK_BODY))return null;
       const key=group.getAttribute('data-content-search-unit-key')||group.getAttribute('data-chatgpt-search-unit-key');
       if(!key?.endsWith(':'+item.author))return null;
       const raw=group.getAttribute('data-chatgpt-search-message-ids');let ids;
@@ -555,7 +559,7 @@
       const unique=new Set(ids.map(id=>id.toLowerCase()));return unique.size===1?[...unique][0]:null;
     };
     const realMessageId=realId(last),realUserMessageId=realId(user);
-    return realMessageId&&realUserMessageId===pair.turnId?{...pair,realMessageId,realUserMessageId}:null;
+    return realMessageId&&realUserMessageId?{...pair,realMessageId,realUserMessageId}:null;
   }
   function replacementHead(document, route, entries = messages(document), departed = false) {
     const pair = currentSelection(document, entries);

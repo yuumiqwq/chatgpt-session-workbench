@@ -3,7 +3,7 @@
   const M = globalThis.BookmarkModel;
   const L = globalThis.BookmarkLibraries;
   const Dots = globalThis.BookmarkDots;
-  const PANEL_VERSION = '0.4.69';
+  const PANEL_VERSION = '0.4.70';
   const CodexStatus = globalThis.BookmarkCodexStatus;
   const $ = id => document.getElementById(id);
   const live = Boolean(globalThis.chrome?.runtime?.id && chrome.runtime.sendMessage && chrome.storage?.local);

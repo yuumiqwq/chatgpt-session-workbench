@@ -16,12 +16,22 @@ function initial(){
     marker:{schema:1,generation:86,approval:0,documentId:'prior',routeEpoch:1,sequence:2},retiredMessageIds:[mid(1),uid(1)]};
   return state;
 }
+function appendSupplementalUser(f,turn,n=2){
+  const answer=turn.content.children.at(-1),group=f.node('section',{},'',turn.content);
+  f.node('h4',{'data-conversation-role':'user'},'You said:',group);
+  const key=uuid(1)+':4:user';
+  const body=f.node('div',{class:'group/user-message','data-chatgpt-search-message-ids':uuid(n),
+    'data-chatgpt-search-unit-key':key},'',group);
+  f.node('div',{class:'w-full','data-content-search-unit-key':key},'Supplemental question',body);
+  turn.content.append(answer);
+}
 async function setup(mode='complete'){
   const state=initial();let turn,composer,view=W.snapshot(payload(),uuid(1)),mainReads=0;
   if(mode==='missing-metadata')view=null;
   if(mode==='other-execution')view.messages[1].exchange=uuid(91);
   const f=await contentFixture({initial:{sessionBookmarks:state},beforeStart(g){
     turn=g.work(1,{controls:false,indexed:true});composer=g.composer();
+    if(mode==='supplemental-dom'||mode==='different-supplemental-dom')appendSupplementalUser(g,turn,mode==='supplemental-dom'?2:3);
     g.document.hidden=true;g.document.visibilityState='hidden';
     if(mode==='unindexed')turn.content.children.at(-1).removeAttribute('data-chatgpt-search-message-ids');
     if(mode==='stop')g.node('button',{'data-testid':'stop-button'},'Stop',composer.form);
@@ -79,6 +89,23 @@ test('DOM reads repeated IDs only on the indexed final group',()=>{
   turn.content.children.at(-1).setAttribute('data-chatgpt-search-message-ids',`${finalId} ${uuid(99)}`);
   assert.equal(f.D.executionPair(f.document),null);
 });
+
+test('collapsed Work turn pairs its final answer with the last indexed supplemental user',()=>{
+  const f=fixture(),turn=f.work(1,{indexed:true,controls:false});f.composer();
+  appendSupplementalUser(f,turn);
+  const actual=JSON.parse(JSON.stringify(f.D.executionPair(f.document)));
+  assert.deepEqual(actual,{...pair,realUserMessageId:uuid(2)});
+  assert.ok(W.completion(W.snapshot(payload(),uuid(1)),actual,uid(2)));
+  assert.equal(W.completion(W.snapshot(payload(),uuid(1)),{...actual,realUserMessageId:uuid(3)},uid(2)),null);
+});
+
+test('completed collapsed turn restores the supplemental user red marker while hidden',async()=>{
+  const {f}=await setup('supplemental-dom'),b=f.bookmark(1);
+  assert.equal(b.replyState.messageId,finalId);assert.equal(b.replyState.userMessageId,uid(2));
+  assert.equal(M.markerState(b).marker,'red');
+  const health=await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-refresh',action:'health'});
+  assert.equal(health.currentValid,true);assert.equal(f.document.hidden,true);
+});
 test('metadata projection omits message contents and unrelated fields',()=>{
   const p=payload();p.messages[0].content={parts:['PRIVATE']};p.messages[2].metadata.token='SECRET';
   const text=JSON.stringify(W.snapshot(p,uuid(1)));assert.ok(!text.includes('PRIVATE'));assert.ok(!text.includes('SECRET'));
@@ -92,7 +119,7 @@ test('r86 supplemental user recovers in the background without unretiring the ol
   assert.equal(health.currentValid,true);assert.equal(health.storedRevision,87);
   const panel=await f.mountPanel();await tick(f);assert.equal(panel.querySelector('.reply-marker')?.textContent,'!');
 });
-for(const mode of ['missing-metadata','other-execution','unindexed','stop','draft','stop-during-write','metadata-during-write'])
+for(const mode of ['missing-metadata','other-execution','unindexed','stop','draft','stop-during-write','metadata-during-write','different-supplemental-dom'])
   test('invalid or changed execution evidence preserves saved user state: '+mode,async()=>{
     const {f,state}=await setup(mode);assert.deepEqual(f.bookmark(1).replyState,state.bookmarks[0].replyState);
     assert.notEqual(M.markerState(f.bookmark(1)).marker,'red');

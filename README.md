@@ -2,7 +2,7 @@
 
 工作台是用于 Microsoft Edge 的会话管理侧栏，可以集中收藏 ChatGPT 和本机 Codex 会话，为不同任务整理独立的工作空间，并通过状态标记跟进回复与授权请求。
 
-当前版本：**0.4.69** · [下载安装包](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/latest)
+当前版本：**0.4.70** · [下载安装包](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/latest)
 
 ## 会话收藏与整理
 
@@ -22,7 +22,7 @@
 
 ## 回复与授权提醒
 
-红色 `!` 表示回复已完成，绿色 `?` 表示正在等待授权，方便在多个会话之间安排后续操作。ChatGPT 收藏会话在打开或关闭时都支持自动核对状态，0.4.69 包含刷新、重新打开及关闭会话后的完成标记恢复修复。
+红色 `!` 表示回复已完成，绿色 `?` 表示正在等待授权，方便在多个会话之间安排后续操作。ChatGPT 收藏会话在打开或关闭时都支持自动核对状态，执行过程中追加消息后也能继续跟进最终回复。
 
 ## 备份与恢复
 
