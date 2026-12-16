@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.71';
+  const BACKGROUND_VERSION = '0.4.72';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -306,12 +306,13 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         };
         const boundActivity=boundWork?executionBasis.activity:null;
         let terminalView=null;
-        let replacementSuccessor=false, replacementUserCompletion=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
+        let replacementSuccessor=false, replacementUserCompletion=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
         if (replacement) {
           const activity = executionBasis.activity, saved = executionBasis.current;
           replacementSuccessor = Boolean(saved && p.head?.messageId !== saved.messageId);
           replacementUserCompletion = BookmarkModel.recoverableWorkUserActivity(activity,saved) && p.head?.userMessageId === saved.userMessageId;
-          const eligible = replacementSuccessor ? BookmarkModel.recoverableBoundActivity(activity,saved) || replacementUserCompletion :
+          replacementActivityGap = BookmarkModel.recoverableWorkActivityGap(activity,saved);
+          const eligible = replacementSuccessor ? BookmarkModel.recoverableBoundActivity(activity,saved) || replacementActivityGap || replacementUserCompletion :
             BookmarkModel.replacedUnboundActivity(activity,saved,sender.tab.id,message.documentId);
           if (!executionBasis.bookmarked || !message.documentId || !sender.documentId || !eligible ||
               !BookmarkModel.sameActivity(activity,p.basis) || p.baseRevision !== saved.revision ||
@@ -402,6 +403,15 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
                     userCreatedAt > executionBasis.current.observedAt && userCreatedAt <= view.requestedAt;
                   if (replacementUserCompletion ? prior !== current : !newer && (prior < 0 || prior >= current || view.messages[prior].role!=='user'))
                     throw Error('history-mismatch');
+                  // A missed history write can leave the execution between the
+                  // saved reply and the latest turn. Prove that execution's
+                  // position too before retiring it.
+                  if (replacementActivityGap) {
+                    const activityTurn = executionBasis.activity.messageId.slice(5,-10);
+                    const bound = view.messages.findIndex(item=>item.id===activityTurn);
+                    if (bound < 0 || bound > current || view.messages[bound].role!=='user' || prior >= 0 && bound <= prior)
+                      throw Error('history-mismatch');
+                  }
                   const earlier = new Set(view.messages.slice(0,current).filter(item=>item.role==='user').map(item=>item.id));
                   if (head.historicalProgress?.some(key=>!earlier.has(key))) throw Error('history-mismatch');
                 }
@@ -473,7 +483,8 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           const result = await openedArchive.dispatch('reply-observe',{id:link.id,sourceTabId:sender.tab.id,
             author:reply.author,phase:reply.phase,messageId:reply.messageId,userMessageId:reply.userMessageId,
             ...(replacementSuccessor?{observedAt:reply.observedAt,evidence:reply.evidence}:{}), baseRevision:p.baseRevision,activityBasis:p.basis,
-            replacementSource:{documentId:message.documentId,browserDocumentId:sender.documentId,successor:replacementSuccessor,departedActivity}},
+            replacementSource:{documentId:message.documentId,browserDocumentId:sender.documentId,successor:replacementSuccessor,departedActivity,
+              ...(replacementActivityGap?{activityTurnId:executionBasis.activity.messageId.slice(5,-10)}:{})}},
             undefined,authorizeReply);
           await closedWatch.observed(sender.tab.id,link.id,result);
           return result;

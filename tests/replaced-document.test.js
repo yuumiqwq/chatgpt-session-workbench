@@ -18,10 +18,13 @@ function metadata(n=10) {
 async function setup(mode) {
   const departed = mode.startsWith('departed-');
   const successor = departed || mode.startsWith('successor-');
+  const gap = mode.includes('-gap-');
   const state = M.addBookmark(M.emptyState(),{url,title:'Reloaded Work chat'});
   const entry = state.bookmarks[0];
   Object.assign(entry,{replyState:structuredClone(saved),activity:structuredClone(running)});
   if (successor) Object.assign(entry.activity,{phase:'unresolved',messageId:saved.messageId});
+  if (gap) entry.activity.messageId='work-'+uuid(mode==='successor-gap-current'?11:12)+'-assistant';
+  if (gap && mode.endsWith('retired')) entry.replyState.retiredMessageIds.push(entry.activity.messageId);
   if (departed) entry.activity.source.tabId=2;
   if (mode==='same-browser') entry.activity.source.browserDocumentId='browser-document';
   if (mode==='other-tab') entry.activity.source.tabId=2;
@@ -46,6 +49,11 @@ async function setup(mode) {
   if (mode==='running-history') view.messages.at(-1).complete=false;
   if (mode==='stale-history') view.requestedAt=startedAt-1;
   if (mode==='different-index') {view.current=uuid(66);view.messages.at(-1).id=view.current;}
+  if (gap && !mode.endsWith('missing-activity') && mode!=='successor-gap-current') {
+    const current=view.messages.findIndex(item=>item.id===uuid(11));
+    view.messages.splice(mode.endsWith('before-saved')?0:mode.endsWith('after-current')?current+1:current,0,
+      {id:uuid(12),role:'user',exchange:uuid(22)});
+  }
   let requested = Boolean(view) || mode==='history-pending';
   const f = await contentFixture({route:url,startedAt,initial,contentTimerDelay:()=>60000,async beforeStart(g) {
     g.document.readyState='complete';g.document.hidden=true;g.document.visibilityState='hidden';
@@ -102,7 +110,7 @@ async function setup(mode) {
         await g.document.documentElement.emit('click',{target:composer.send,isTrusted:true});
         composer.input.textContent='';
       }
-      if (mode==='history-during-write' || mode==='successor-history-during-write') {view=null;requested=true;}
+      if (mode==='history-during-write' || mode==='successor-history-during-write' || mode==='successor-gap-history-during-write') {view=null;requested=true;}
     };
   }});
   await f.elapse(1900);
@@ -139,6 +147,29 @@ test('reopening a chat retires a departed tab’s bound activity after confirmin
   assert.equal(b.replyState.messageId,'work-'+uuid(11)+'-assistant');assert.equal(M.markerState(b).marker,'red');
   assert.equal((await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-refresh',action:'health'})).currentValid,true);
 });
+
+for (const mode of ['successor-gap-confirmed','departed-gap-confirmed'])
+  test('latest completed history recovers an activity that advanced beyond saved history: '+mode,async()=>{
+    const {f,read,attempts}=await setup(mode), b=await read();
+    assert.equal(attempts(),1);assert.equal(b.activity,undefined);assert.equal(b.replyState.revision,60);
+    assert.equal(b.replyState.messageId,'work-'+uuid(11)+'-assistant');assert.equal(M.markerState(b).marker,'red');
+    assert.ok(b.replyState.retiredMessageIds.includes('work-'+uuid(12)+'-assistant'));
+    assert.ok(b.replyState.retiredMessageIds.includes('work-'+uuid(12)+'-user'));
+    assert.equal((await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-refresh',action:'health'})).currentValid,true);
+  });
+test('a completed bound turn keeps its own activity receipt when history lags',async()=>{
+  const {read,attempts}=await setup('successor-gap-current'), b=await read();
+  assert.equal(attempts(),0);assert.equal(b.activity.phase,'complete');assert.equal(M.markerState(b).marker,'red');
+  assert.equal(b.activity.messageId,'work-'+uuid(11)+'-assistant');
+});
+for (const mode of ['missing-activity','before-saved','after-current','retired','history-during-write'])
+  test('unrecorded activity remains unresolved when history is '+mode,async()=>{
+    const {read,attempts}=await setup('successor-gap-'+mode), b=await read();
+    assert.equal(attempts(),mode==='history-during-write'?1:0);
+    assert.equal(b.activity.messageId,'work-'+uuid(12)+'-assistant');
+    assert.equal(b.replyState.messageId,saved.messageId);assert.equal(b.replyState.revision,saved.revision);
+    assert.notEqual(M.markerState(b).marker,'red');
+  });
 for (const mode of ['source-present','another-copy','missing-time','old-time','running-history','unverified-progress','live-progress','stop','source-returns'])
   test('reopening a chat keeps the old activity with '+mode,async()=>{
     const {read,attempts}=await setup('departed-'+mode), b=await read();
@@ -176,4 +207,33 @@ test('a replacement receipt cannot clear a later activity or reply revision',()=
   for(const changed of [{...bookmark,activity:{...running,revision:2}}, {...bookmark,activity:{...running,instance:'next'}},
     {...bookmark,replyState:{...saved,revision:60}},{...bookmark,activity:{...running,messageId:saved.messageId}}])
     assert.equal(M.reduceSession(changed,observation).accepted,false);
+});
+
+test('an unrecorded activity needs the worker-confirmed turn and the unchanged activity basis',()=>{
+  const activity={...running,phase:'unresolved',messageId:'work-'+uuid(12)+'-assistant'},bookmark={id,replyState:saved,activity};
+  const input={author:'assistant',phase:'complete',messageId:'work-'+uuid(11)+'-assistant',userMessageId:'work-'+uuid(11)+'-user',
+    observedAt:startedAt,sourceTabId:1,baseRevision:59,activityBasis:activity,
+    evidence:{schema:1,documentId:'new',routeEpoch:1,sequence:1},
+    replacementSource:{successor:true,documentId:'new',browserDocumentId:'new-browser',activityTurnId:uuid(12)}};
+  assert.equal(M.reduceSession(bookmark,input).accepted,true);
+  for(const activityTurnId of [undefined,uuid(9)]) assert.equal(M.reduceSession(bookmark,
+    {...input,replacementSource:{...input.replacementSource,activityTurnId}}).accepted,false);
+  assert.equal(M.reduceSession({...bookmark,activity:{...activity,revision:activity.revision+1}},input).accepted,false);
+});
+
+test('closed checks retry an earlier paused activity gap once after upgrade',async()=>{
+  const W=require('../closed-watch.js'),{fixture}=require('./closed-watch-fixture.cjs');
+  const f=fixture({open:false}),bookmark=f.values.sessionBookmarks.bookmarks[0];
+  Object.assign(bookmark,{replyState:structuredClone(saved),activity:{...structuredClone(running),phase:'unresolved',messageId:'work-'+uuid(12)+'-assistant'}});
+  f.values[W.KEY]={schema:2,conflicts:[{id,revision:59,activityRevision:1,activityInstance:running.instance,
+    at:f.now(),successorRecovery:true,userCompletionRecovery:true}]};
+  await f.service.recover();
+  assert.equal(f.jobs().length,1);assert.equal(f.jobs()[0].dueAt,f.now()+W.INTERVAL);assert.equal(f.values[W.KEY].conflicts.length,0);
+  f.browser.tabs.sendMessage=async(tabId,message)=>({id,url:f.tabs.get(tabId).url,version:f.browser.runtime.getManifest().version,
+    requestId:message.requestId,sampledAt:f.now(),initialized:true,storedRevision:59,
+    replyState:structuredClone(bookmark.replyState),activity:structuredClone(bookmark.activity),stateConflict:true});
+  f.advance();await f.service.tick();f.advance();await f.service.tick();
+  assert.equal(f.jobs().length,0);assert.equal(f.created.length,2);assert.equal(f.values[W.KEY].conflicts[0].activityGapRecovery,true);
+  f.restart();await f.service.recover();f.advance();await f.service.tick();
+  assert.equal(f.jobs().length,0);assert.equal(f.created.length,2);
 });

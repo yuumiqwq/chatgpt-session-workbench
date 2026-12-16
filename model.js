@@ -455,6 +455,11 @@
     return recoverableWorkActivity(activity, history) && activity.phase === 'unresolved' &&
       activity.messageId === history.messageId;
   }
+  function recoverableWorkActivityGap(activity, history) {
+    return recoverableWorkActivity(activity, history) && activity.phase === 'unresolved' &&
+      activity.messageId !== history.messageId && new RegExp('^work-' + UUID + '-assistant$', 'i').test(activity.messageId || '') &&
+      !history.retiredMessageIds?.some(id => id === activity.messageId || id === activity.messageId.replace(/-assistant$/, '-user'));
+  }
   function recoverableWorkUserActivity(activity, history) {
     const answer = history?.messageId?.replace(/-user$/, '-assistant');
     return Boolean(activity && !activity.permissionToken && ['running','unresolved'].includes(activity.phase) &&
@@ -511,7 +516,8 @@
         const saved = bookmark.replyState, source = input.replacementSource;
         const successor = source.successor === true;
         const userCompletion = successor && recoverableWorkUserActivity(activity,saved) && input.userMessageId === saved.userMessageId;
-        const eligible = successor ? (recoverableBoundActivity(activity,saved) || userCompletion) &&
+        const activityGap = successor && recoverableWorkActivityGap(activity,saved) && source.activityTurnId === activity.messageId.slice(5,-10);
+        const eligible = successor ? (recoverableBoundActivity(activity,saved) || activityGap || userCompletion) &&
           (activity.source.tabId === input.sourceTabId || sameActivity(activity,source.departedActivity)) :
           replacedUnboundActivity(activity,saved,input.sourceTabId,source.documentId);
         if (!eligible || !source.documentId || !source.browserDocumentId ||
@@ -529,6 +535,8 @@
           const result = reduceReply(saved, {...input,userMessageIds:[saved.userMessageId,input.userMessageId]}, true);
           if (!result.accepted) return {...result,current:bookmark};
           const current = {...bookmark,replyState:result.current};
+          if (activityGap && activity.messageId !== input.messageId) current.replyState = {...result.current,
+            retiredMessageIds:[...new Set([...(result.current.retiredMessageIds||[]),activity.messageId,activity.messageId.replace(/-assistant$/, '-user')])].slice(-256)};
           delete current.activity;
           return {...result,current};
         }
@@ -797,7 +805,7 @@
     return [...state.categories];
   }
   const api = { VERSION, REMOVED, emptyState, demoState, demoLink, isConversation, label, normalizeURL, normalizeDotsURL, isDotsPage, normalizeDotsBinding, normalizeArchive, mergeArchive, normalizeState, addBookmark, updateBookmark, moveBookmark, removeBookmark, createCategory, reorderCategory, renameCategory, deleteCategory, createProject, joinProject, renameProject, dissolveProject, detachBookmark, mergeImport, sortedBookmarks, sortedCategories, conversationActivity, normalizeReplyState, observeReply, awaitingReply, awaitingPermission, replyCounts };
-  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkUserActivity, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
+  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkActivityGap, recoverableWorkUserActivity, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BookmarkModel = Object.freeze(api);
 })(globalThis);

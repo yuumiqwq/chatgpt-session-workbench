@@ -15,6 +15,7 @@ const historyPath = '/backend-api/conversations/'+uuid(59)+'?num_turns=10';
 const closed = process.env.WORKBENCH_CLOSED_SUCCESSOR === '1';
 const departed = closed || process.env.WORKBENCH_DEPARTED_SUCCESSOR === '1';
 const userCompletion = process.env.WORKBENCH_USER_COMPLETION === '1';
+const activityGap = process.env.WORKBENCH_ACTIVITY_GAP === '1';
 function serve(req,res) {
   if (req.url === historyPath) {
     const complete = ++historyReads > 1, successor = departed || process.env.WORKBENCH_REPLACED_SUCCESSOR === '1' ||
@@ -23,6 +24,7 @@ function serve(req,res) {
     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({conversation_id:uuid(59),current_node:answer,page_info:{end_cursor:answer,has_next_page:false},messages:[
       ...(successor?[{id:uuid(departed?9:10),author:{role:'user'},metadata:{turn_exchange_id:uuid(12)}}]:[]),
+      ...(activityGap?[{id:uuid(12),author:{role:'user'},metadata:{turn_exchange_id:uuid(22)}}]:[]),
       {id:turnId,author:{role:'user'},create_time:Date.now()/1000-3,metadata:{turn_exchange_id:exchange}},
       {id:answer,author:{role:'assistant'},status:complete?'finished_successfully':'in_progress',end_turn:complete,recipient:'all',channel:'final',
         content:{content_type:'text',parts:['Synthetic answer']},metadata:{parent_id:turnId,turn_exchange_id:exchange}}
@@ -127,7 +129,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     const old = await until(health,h=>h?.currentValid && h.replyState?.messageId===reply(10).messageId,'older saved reply mounts');
     await until(marker,red,'initial red marker');
     const browserId = await worker('chrome.scripting.executeScript({target:{tabId:'+tab.id+'},func:()=>location.href}).then(frames=>frames[0].documentId)');
-    const activity = {schema:1,phase:'unresolved',instance:'same-document-execution',messageId:reply(10).messageId,
+    const activity = {schema:1,phase:'unresolved',instance:'same-document-execution',messageId:reply(activityGap?12:10).messageId,
       revision:2,generation:1,approval:0,baseReplyRevision:59,
       source:{tabId:tab.id,documentId:old.documentId,browserDocumentId:browserId,routeEpoch:old.routeEpoch,sequence:5}};
     await worker(`(async()=>{const {sessionBookmarks}=await chrome.storage.local.get('sessionBookmarks');
@@ -145,10 +147,11 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     assert.equal(saved.replyState.messageId,reply(11).messageId);
     assert.equal(saved.replyState.revision,60);
     assert.equal(saved.activity,undefined);
+    if(activityGap)assert.ok(saved.replyState.retiredMessageIds.includes(reply(12).messageId));
     await until(health,h=>h?.currentValid && h.documentId===old.documentId,'confirmation remains in the original document');
     assert.equal(documents,1);
     assert.equal(historyReads,2);
-    const report={passed:true,installed:startingVersion,browser:version.product,documents,historyReads,sameDocument:true};
+    const report={passed:true,installed:startingVersion,browser:version.product,documents,historyReads,sameDocument:true,activityGap};
     await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));
     console.log(JSON.stringify(report));
     return report;
@@ -158,7 +161,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
   if (departed) {
     const browserDocumentId = await worker('chrome.scripting.executeScript({target:{tabId:'+tab.id+'},func:()=>location.href}).then(frames=>frames[0].documentId)');
     await worker(`chrome.tabs.remove(${tab.id}).then(()=>closedWatch.tabRemoved(${tab.id}))`);
-    const activity = {schema:1,phase:'unresolved',instance:'departed-execution',messageId:reply(10).messageId,
+    const activity = {schema:1,phase:'unresolved',instance:'departed-execution',messageId:reply(activityGap?12:10).messageId,
       revision:2,generation:1,approval:0,baseReplyRevision:59,
       source:{tabId:tab.id,documentId:old.documentId,browserDocumentId,routeEpoch:old.routeEpoch,sequence:5}};
     await worker(`(async()=>{const {sessionBookmarks}=await chrome.storage.local.get('sessionBookmarks');
@@ -168,7 +171,8 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     if (closed) {
       const monitor = () => worker('(async()=>{const key=BookmarkClosedWatch.KEY;return (await chrome.storage.local.get(key))[key]})()');
       await worker(`(async()=>{const key=BookmarkClosedWatch.KEY, state=(await chrome.storage.local.get(key))[key];
-        state.jobs=[];state.conflicts=[{id:${JSON.stringify(id)},revision:59,activityRevision:2,activityInstance:'departed-execution',at:Date.now()-10000}];
+        state.jobs=[];state.conflicts=[{id:${JSON.stringify(id)},revision:59,activityRevision:2,activityInstance:'departed-execution',at:Date.now()-10000,
+          ...( ${activityGap} ? {successorRecovery:true,userCompletionRecovery:true} : {})}];
         await chrome.storage.local.set({[key]:state});
         globalThis.reloadMonitor=async()=>{Object.assign(closedWatch,BookmarkClosedWatch.createService({browser:chrome,repository:activeRepository}));await closedWatch.recover();};
         await reloadMonitor();})()`);
@@ -198,6 +202,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     assert.equal(saved.replyState.messageId,reply(11).messageId);
     assert.equal(saved.replyState.revision,60);
     assert.equal(saved.activity,undefined);
+    if(activityGap)assert.ok(saved.replyState.retiredMessageIds.includes(reply(12).messageId));
     assert.equal(documents,2);
     assert.equal(historyReads,2);
     const chatTabs=()=>worker('chrome.tabs.query({url:"https://chatgpt.com/*"}).then(t=>t.map(v=>v.id))');
@@ -210,7 +215,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
       assert.equal(await worker(`chrome.tabs.get(${panelTab.id}).then(t=>t.active)`),true);
       assert.ok(red(await marker()));
     } else assert.deepEqual(await chatTabs(),[reopened.id]);
-    const report={passed:true,installed:startingVersion,browser:version.product,departed,closed,documents,historyReads,elapsedMs};
+    const report={passed:true,installed:startingVersion,browser:version.product,departed,closed,documents,historyReads,elapsedMs,activityGap};
     await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));
     console.log(JSON.stringify(report));
     return report;
@@ -225,7 +230,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
   await until(()=>page('document.hidden'),Boolean,'original hidden');
   await worker('chrome.tabs.reload('+tab.id+')');
   let current = await until(health,h=>h?.documentId && h.documentId!==old.documentId && h.storedRevision===59,'replacement collector');
-  const pending = successor ? {...running.activity,phase:'unresolved',revision:running.activity.revision+1,messageId:reply(10).messageId} : running.activity;
+  const pending = successor ? {...running.activity,phase:'unresolved',revision:running.activity.revision+1,messageId:reply(activityGap?12:10).messageId} : running.activity;
   if(successor)await worker(`(async()=>{const {sessionBookmarks}=await chrome.storage.local.get('sessionBookmarks');
     sessionBookmarks.bookmarks[0].activity=${JSON.stringify(pending)};await chrome.storage.local.set({sessionBookmarks});})()`);
   const browserId = await worker('chrome.scripting.executeScript({target:{tabId:'+tab.id+'},func:()=>location.href}).then(r=>r[0].documentId)');
@@ -279,7 +284,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
     const restored=await until(read,b=>!b.activity && b.replyState.revision===60,'durable recovery');
     assert.equal(restored.replyState.messageId,reply(completedTurn).messageId);
     await until(health,h=>h?.currentValid && h.confirmationBasis==='history' && h.documentId===current.documentId,'replacement confirmation');
-    const nextTurn=completedTurn+1;
+    const nextTurn=completedTurn+(activityGap?2:1);
     await page(transcript+'.insertAdjacentHTML("beforeend",'+JSON.stringify(turn(nextTurn,'in_progress'))+');document.querySelector("form").insertAdjacentHTML("beforeend",'+JSON.stringify(stop)+')');
     await until(marker,m=>m===null,'next background run clears the marker');
     await until(read,b=>b.activity?.phase==='running'&&b.activity.messageId===reply(nextTurn).messageId,'next activity bound');
@@ -291,7 +296,7 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
   assert.deepEqual(await worker('chrome.tabs.query({url:"https://chatgpt.com/*"}).then(t=>t.map(v=>v.id))'),[tab.id]);
   assert.equal(historyReads,withHistory?2:0);
   const installed=await worker('chrome.runtime.getManifest().version');
-  const report={passed:true,baseline,successor,startingVersion,installed,browser:version.product,hidden:true,documents,historyReads,elapsedMs:elapsed};
+  const report={passed:true,baseline,successor,startingVersion,installed,browser:version.product,hidden:true,documents,historyReads,elapsedMs:elapsed,activityGap};
   await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));
   return report;
