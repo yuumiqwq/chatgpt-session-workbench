@@ -76,3 +76,81 @@ test('departure evidence must name the exact saved activity and cannot end a new
     const changed=structuredClone(e);change(changed);assert.equal(M.reduceSession(b,changed).accepted,false);
   }
 });
+
+async function reopenRunning(mode,hidden){
+  const state=initial(),saved=state.bookmarks[0];
+  Object.assign(saved.replyState,{phase:'generating',revision:2});
+  Object.assign(saved.activity,{revision:1,baseReplyRevision:1});
+  let turn,form,stop,card,peer=['peer','returning','backoff','unreadable'].includes(mode);
+  const show=()=>{
+    stop?.remove();
+    card=f.node('section',{},'',turn.content);
+    f.node('button',{},'Allow once',card);f.node('button',{},'Deny',card);
+  };
+  const f=await contentFixture({initial:{sessionBookmarks:state},beforeStart(g){
+    g.document.hidden=hidden;g.document.visibilityState=hidden?'hidden':'visible';
+    const shell=g.node('div',{'data-app-shell-active-page':'true'}),main=g.node('main',{'data-app-shell-main-surface':'browser'},'',shell);
+    const viewport=g.node('div',{'data-thread-frame-scrollbar':''},'',main);
+    Object.assign(viewport,{clientHeight:400,scrollHeight:1000,scrollTop:600});
+    const transcript=g.node('div',{'data-chatgpt-conversation-selection-target':uuid(1)},'',viewport);
+    g.node('div',{'data-thread-scroll-footer':''},'',viewport);
+    turn=g.work(2,{controls:false,phase:'in_progress'});transcript.append(turn.outer);
+    const owner=g.node('div',{'data-map-composer-conversation':uuid(1)},'',main);
+    form=g.composer('').form;owner.append(form);
+    if(mode!=='direct')stop=g.node('button',{'aria-label':'停止'},'',form);
+    if(mode==='unrelated')form.setAttribute('aria-controls','foreign');
+    const c=g.context.chrome,own={id:1,windowId:1,url:chat(1),active:!hidden};
+    c.tabs.get=async()=>own;c.windows={get:async()=>({focused:!hidden})};
+    c.tabs.query=async()=>[own,...(peer?[{id:mode==='peer'?8:9,windowId:1,url:mode==='unreadable'?'':chat(1)}]:[]),
+      ...(mode==='navigated'?[{id:9,windowId:1,url:chat(3)}]:[])];
+    const set=c.storage.local.set;
+    if(mode==='returning')c.storage.local.set=async data=>{
+      await set(data);
+      if(data.sessionBookmarks?.bookmarks[0].activity?.phase==='awaiting_permission')peer=true;
+    };
+  }});
+  await tick(f,10);
+  if(mode==='backoff'||mode==='returning')peer=false;
+  show();await f.mutate();await tick(f,10);
+  return {f,saved,turn,card,form};
+}
+for(const hidden of [false,true])for(const mode of ['closed','navigated','direct','backoff'])
+test('reopened Work shows a short permission after '+mode+', hidden='+hidden,async()=>{
+  const {f,saved,turn,card,form}=await reopenRunning(mode,hidden);
+  const current=f.bookmark(1);
+  assert.equal(current.activity.phase,'awaiting_permission');
+  assert.equal(current.activity.instance,saved.activity.instance);
+  assert.equal(current.activity.source.tabId,1);
+  const panel=await f.mountPanel();
+  assert.equal(panel.querySelector('.permission-marker')?.textContent,'?');
+  card.remove();const stop=f.node('button',{'aria-label':'停止'},'',form);
+  await f.mutate();await tick(f,8);
+  assert.equal(f.bookmark(1).activity.phase,'running');
+  assert.equal(panel.querySelector('.permission-marker'),null);
+  stop.remove();turn.turn.setAttribute('data-talvt-turn-state','complete');
+  await f.mutate();await tick(f,12);
+  assert.equal(M.markerState(f.bookmark(1)).marker,'red');
+});
+for(const mode of ['peer','unreadable','unrelated','returning'])
+test('reopened Work keeps the previous source on '+mode,async()=>{
+  const {f,saved}=await reopenRunning(mode,false);
+  assert.deepEqual(f.bookmark(1).activity,saved.activity);
+  assert.equal(M.awaitingPermission(f.bookmark(1)),false);
+});
+
+test('a reopened prompt requires both an exact saved Work turn and an exclusive replacement',()=>{
+  const b=initial().bookmarks[0],a=b.activity;
+  b.replyState.phase='generating';
+  const e={kind:'activity',phase:'awaiting_permission',instance:a.instance,baseRevision:a.revision,baseReplyRevision:19,
+    basis:a,messageId:a.messageId,permissionToken:'question',
+    source:{tabId:1,browserDocumentId:'new-browser',documentId:'new',routeEpoch:1,sequence:1,current:false},
+    proof:{adapter:'composer-form-v1',route:b.id,reacquire:true,head:a.messageId,currentHead:a.messageId,
+      replyId:a.messageId,permission:true,permissionTurnId:uuid(2),currentControl:true,complete:false,
+      departedSource:a,soleOpenChat:true}};
+  assert.equal(M.reduceSession(b,e).accepted,true);
+  for(const change of [x=>x.proof.departedSource=null,x=>x.proof.soleOpenChat=false,x=>x.proof.permission=false,
+      x=>x.proof.permissionTurnId=uuid(3),x=>x.proof.head='other',x=>x.proof.replyId='other',x=>x.proof.currentControl=false,
+      x=>x.proof.complete=true,x=>x.baseReplyRevision--,x=>x.proof.departedSource={...a,revision:a.revision+1}]){
+    const changed=structuredClone(e);change(changed);assert.equal(M.reduceSession(b,changed).accepted,false);
+  }
+});
