@@ -5,7 +5,7 @@
     const expectedURL = globalThis.__workbenchRecoveryURL; delete globalThis.__workbenchRecoveryURL;
     if (location.href !== expectedURL) return;
   }
-  const VERSION = '0.4.74';
+  const VERSION = '0.4.75';
   const L = globalThis.BookmarkLibraries;
   const storageChanged = (changes, ...names) => L?.collectionChanged(changes, names) ?? names.some(name => Boolean(changes[name]));
   if (globalThis.__workbenchReceiver?.version === VERSION) {
@@ -449,6 +449,7 @@
         permission:head?.permission===true,replyId:head?.replyId||null,
         head:head?.id||null,active:head?.active===true,complete:head?.complete===true,output:head?.output===true,
         primaryTurnId:control?.primaryTurn?.key||null,primaryUserMessageId:control?.primaryTurn?.userMessageId||null,
+        permissionTurnId:control?.permissionTurn?.key||null,
         outputEvidence:head?.outputEvidence||null};
     }
     function liveActivityProof() {
@@ -471,7 +472,7 @@
       const pending=activityAttempt?.observation;
       const receipt=!witnessed && pending && value.revision===pending.baseRevision+1 && value.baseReplyRevision===pending.baseReplyRevision &&
         value.source.documentId===documentId && value.source.routeEpoch===healthEpoch && value.source.sequence===pending.source.sequence &&
-        ['instance','phase','messageId','permissionToken'].every(k=>(value[k]??null)===(pending[k]??null));
+        ['instance','phase','messageId','permissionToken','permissionMessageId'].every(k=>(value[k]??null)===(pending[k]??null));
       const historyBinding=activityWitness && storedActivity && !storedActivity.messageId && value.messageId &&
         value.messageId===storedReply?.messageId && value.baseReplyRevision===storedRevision &&
         activityWitness.source.documentId===documentId && activityWitness.source.routeEpoch===healthEpoch &&
@@ -512,7 +513,7 @@
     let replacementCheck=null;
     window.addEventListener('message',event=>{
       if(event.source===window&&event.origin===location.origin&&event.data?.channel==='session-bookmarks-work-execution'&&event.data.route===route){
-        historyWake++;executionRetryAt=0;schedule();
+        historyWake++;executionRetryAt=0;clearActivityRetry();schedule();
       }
     });
     function executionCompletion(observed,nodes){
@@ -691,6 +692,7 @@
       activityRead=null;
       if(domRevision!==activityDOMRevision || !saved || !proof || proof.route!==route || suspended){activityReadMachine.reset();return;}
       const exact=proof.head===saved.messageId;
+      const exactPermission=proof.head===(saved.permissionMessageId||saved.messageId);
       const completed=exact && proof.complete===true && proof.output===true && !proof.active && !proof.currentControl;
       let valid=false;
       if(completed) {
@@ -702,7 +704,7 @@
         activityReadMachine.reset();
         const witnessed=BookmarkModel.sameActivity(saved,activityWitness) && saved.source.documentId===documentId && saved.source.routeEpoch===healthEpoch;
         valid=witnessed && (saved.phase==='running' && proof.currentControl && (!proof.head || !saved.messageId || exact) ||
-          saved.phase==='awaiting_permission' && exact && permissionView?.status==='present' ||
+          saved.phase==='awaiting_permission' && exactPermission && permissionView?.status==='present' ||
           saved.phase==='unresolved' && exact && !proof.currentControl && !proof.active);
       }
       if(valid)activityRead={activity:saved,storedRevision,routeEpoch:healthEpoch,domRevision,at:Date.now()};
@@ -1148,6 +1150,10 @@
       const reacquire=!continuing && ['running','unresolved'].includes(storedActivity?.phase) &&
         Boolean(storedActivity.messageId) && head?.id===storedActivity.messageId;
       const {currentControl,currentHead}=currentActivityProof;
+      const supplementalPermission=!pendingSend && head?.permission && control?.permissionTurn &&
+        head.replyId===`work-${control.permissionTurn.key}-assistant` && BookmarkModel.workSupplementalReply(storedReply) &&
+        storedReply.userMessageId!==`work-${control.permissionTurn.key}-user` &&
+        (!storedActivity?.messageId || storedActivity.messageId===storedReply.userMessageId.replace(/-user$/,'-assistant'));
       if (!currentControl && !reacquire && (!continuing || storedActivity.phase==='complete')) return;
       const last=D.logicalTail(document,entries);
       if (reacquire) {
@@ -1158,10 +1164,16 @@
       }
       if (!activityBinding || continuing && storedActivity.phase==='complete') {
         activityBinding={instance:documentId+':'+healthEpoch+':execution:'+(++activitySerial),
-          messageId: head && (head.active || currentHead===head.id && head.permission) ? head.id : null};
+          messageId: supplementalPermission ? storedActivity?.messageId||null :
+            head && !storedReply?.retiredMessageIds?.includes(head.id) && (head.active || currentHead===head.id && head.permission) ? head.id : null};
         activityWitness=null;activitySignature='';activityMachine.reset();
       }
-      if(!activityBinding.messageId && head && (control?.running && head.active || currentHead===head.id)) {
+      if (supplementalPermission || storedActivity?.permissionMessageId) {
+        activityBinding.supplemental=true;
+        activityBinding.messageId=storedActivity?.messageId||null;
+      }
+      if(!activityBinding.messageId && !activityBinding.supplemental && head && !storedReply?.retiredMessageIds?.includes(head.id) &&
+          (control?.running && head.active || currentHead===head.id)) {
         activityBinding.messageId=head.id;activityMachine.reset();
       }
       const instance=activityBinding.instance;
@@ -1169,8 +1181,8 @@
       const sameMessage=activityBinding.messageId && tailId===activityBinding.messageId;
       if (sameMessage) activityBinding.replyId=head.replyId;
       let phase=control?.running || sameMessage && head.active?'running':'unresolved', completion;
-      if (sameMessage && head.permission) {phase='awaiting_permission';activityMachine.reset();}
-      else if (phase!=='running' && sameMessage && head.complete && head.output) {
+      if (supplementalPermission || sameMessage && head.permission) {phase='awaiting_permission';activityMachine.reset();}
+      else if (!activityBinding.supplemental && phase!=='running' && sameMessage && head.complete && head.output) {
         const transition=activityMachine.observe({author:'assistant',phase:'complete',messageId:tailId,userMessageId:null,generationId:instance},D.replyFingerprint(document,last),Date.now(),false);
         if (transition.state==='completed') {phase='complete';completion={instance,messageId:tailId,output:true};}
         else {schedule();if(reacquire)return;}
@@ -1183,14 +1195,15 @@
       activityBinding.lastPhase=phase;
       if(phase!=='awaiting_permission')activityBinding.permissionToken=null;
       const token=phase==='awaiting_permission' ? (activityBinding.permissionToken ||= activityWitness?.permissionToken || instance+':permission:'+(activitySequence+1)) : undefined;
-      const signature=JSON.stringify([instance,phase,activityBinding.messageId,token]);
+      const permissionMessageId=supplementalPermission?head.id:undefined;
+      const signature=JSON.stringify([instance,phase,activityBinding.messageId,token,permissionMessageId]);
       if(signature===activitySignature)return;
       const ticket=epoch;
       activitySending=true;
       try {
         if(activityAttempt?.signature!==signature || JSON.stringify(activityAttempt?.observation.proof)!==JSON.stringify(currentActivityProof))activityAttempt={signature,observation:{kind:'activity',phase,instance,baseRevision:storedActivity?.revision||0,baseReplyRevision:storedRevision,
             source:{sequence:++activitySequence},proof:currentActivityProof,basis:activityWitness||(reacquire?storedActivity:null),
-            messageId:activityBinding.messageId,completion,permissionToken:token,
+            messageId:activityBinding.messageId,completion,permissionToken:token,permissionMessageId,
             permissionResolved:activityWitness?.phase==='awaiting_permission'&&!head?.permission?activityWitness.permissionToken:undefined}};
         const sent=activityAttempt.observation;
         const result=await requestReply({channel:'session-bookmarks-reply',action:'activity-observe',id:route,documentId,routeEpoch:healthEpoch,observation:sent});
@@ -1230,7 +1243,7 @@
       const messageId=storedActivity && last?.author==='assistant' ? currentExecutionHead(entries)?.id :
         storedActivity ? last?.realId||last?.id : last?.id;
       const present=!suspended&&key&&last&&['assistant','tool'].includes(last.author)&&
-        (messageId||null)===(target?.messageId||null)&&D.permissionEvidence(last).detected;
+        (messageId||null)===(target?.permissionMessageId||target?.messageId||null)&&D.permissionEvidence(last).detected;
       const signature=JSON.stringify([key,present?'present':'absent']);
       if(signature!==permissionViewSignature){permissionViewSignature=signature;permissionViewRetries=0;
         permissionView={key,status:present?'present':'absent',sequence:++permissionViewSequence};}

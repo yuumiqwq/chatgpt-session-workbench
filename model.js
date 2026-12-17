@@ -499,6 +499,7 @@
       baseReplyRevision:value.baseReplyRevision,source:{tabId:source.tabId,browserDocumentId:source.browserDocumentId,
         documentId:source.documentId,routeEpoch:source.routeEpoch,sequence:source.sequence},
       ...(value.messageId ? {messageId:messageId(value.messageId)} : {}),
+      ...(value.phase==='awaiting_permission' && value.permissionMessageId ? {permissionMessageId:messageId(value.permissionMessageId)} : {}),
       ...(typeof value.permissionToken === 'string' ? {permissionToken:value.permissionToken.slice(0,160)} : {}),
       ...(typeof value.branch === 'string' ? {branch:value.branch.slice(0,160)} : {})};
   }
@@ -542,7 +543,7 @@
         const sameDocument = source.documentId === activity.source.documentId;
         if (sameDocument !== (source.browserDocumentId === activity.source.browserDocumentId) ||
             sameDocument && (!successor || activity.source.tabId !== input.sourceTabId || evidence?.routeEpoch !== activity.source.routeEpoch ||
-              userCompletion && (saved.marker?.documentId!==source.documentId || saved.marker.routeEpoch!==evidence.routeEpoch)))
+              userCompletion && !supplemental && (saved.marker?.documentId!==source.documentId || saved.marker.routeEpoch!==evidence.routeEpoch)))
           return {accepted:false, current:bookmark, reason:'activity-stale-source'};
         if (successor) {
           const pair = input.author === 'assistant' && input.phase === 'complete' && input.messageId !== saved.messageId &&
@@ -637,10 +638,21 @@
       return keep('activity-unproven-source');
     if(previous && input.baseRevision===previous.revision-1 && input.baseReplyRevision===previous.baseReplyRevision &&
         input.baseReplyRevision===(bookmark.replyState?.revision||0) &&
-        ['phase','instance','messageId','permissionToken'].every(k=>(input[k]??null)===(previous[k]??null)) &&
+        ['phase','instance','messageId','permissionToken','permissionMessageId'].every(k=>(input[k]??null)===(previous[k]??null)) &&
         ['tabId','browserDocumentId','documentId','routeEpoch','sequence'].every(k=>source[k]===previous.source[k]))
       return keep('activity-replay');
     if (input.baseRevision !== (previous?.revision || 0) || input.baseReplyRevision !== (bookmark.replyState?.revision || 0)) return keep('activity-stale-revision');
+    // A current Work request may be rendered inside a retired turn after a
+    // follow-up. Keep the request's display identity separate from the reply
+    // identity; it provides no authority to complete that older reply.
+    if (input.permissionMessageId) {
+      const history=bookmark.replyState, turn=proof.permissionTurnId;
+      if (input.phase!=='awaiting_permission' || proof.permission!==true || proof.currentControl!==true ||
+          !new RegExp('^'+UUID+'$','i').test(turn||'') || proof.replyId!==`work-${turn}-assistant` ||
+          input.permissionMessageId!==proof.head || !workSupplementalReply(history) || history.userMessageId===`work-${turn}-user` ||
+          (input.messageId||null)!==(previous?.messageId||null) ||
+          previous?.messageId && previous.messageId!==history.userMessageId.replace(/-user$/,'-assistant')) return keep('activity-unproven-permission');
+    }
     if(input.messageId && bookmark.replyState?.retiredMessageIds?.includes(input.messageId))return keep('activity-retired-message');
     const continuing=previous?.instance===input.instance;
     if (continuing) {
@@ -673,7 +685,8 @@
       generation:continuing?previous.generation:(previous?.generation||0)+1,
       approval:input.phase==='awaiting_permission' && (!continuing || previous.permissionToken!==input.permissionToken)?(previous?.approval||0)+1:previous?.approval||0,
       baseReplyRevision:input.baseReplyRevision,source,messageId:input.messageId||(continuing?previous?.messageId:undefined),
-      permissionToken:input.phase==='awaiting_permission'?input.permissionToken:undefined,branch:input.branch}); }
+      permissionToken:input.phase==='awaiting_permission'?input.permissionToken:undefined,
+      permissionMessageId:input.permissionMessageId,branch:input.branch}); }
     catch { return keep('activity-invalid'); }
     return {accepted:true,current:{...bookmark,activity},reason:'accepted'};
   }

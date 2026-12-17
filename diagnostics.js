@@ -109,6 +109,7 @@
       activityBinding:value.activityBinding?{instance:executionId(value.activityBinding.instance),messageId:identifier(value.activityBinding.messageId)}:null,
       activityProof:value.activityProof?{adapter:choose(value.activityProof.adapter,['composer-form-v1','bound-reply-v1']),
         head:identifier(value.activityProof.head),primaryTurnId:identifier(value.activityProof.primaryTurnId),
+        permissionTurnId:identifier(value.activityProof.permissionTurnId),
         primaryUserMessageId:identifier(value.activityProof.primaryUserMessageId),replyId:identifier(value.activityProof.replyId),
         ...booleans(value.activityProof,['currentControl','active','complete','output','permission']),
         outputEvidence:value.activityProof.outputEvidence?{anchor:choose(value.activityProof.outputEvidence.anchor,['work-agent','work-heading','message-role']),
@@ -126,7 +127,7 @@
     if(!value)return null;
     return {phase:choose(value.phase,['running','awaiting_permission','unresolved','complete']),instance:executionId(value.instance),
       revision:integer(value.revision),generation:integer(value.generation),approval:integer(value.approval),
-      baseReplyRevision:integer(value.baseReplyRevision),messageId:identifier(value.messageId),
+      baseReplyRevision:integer(value.baseReplyRevision),messageId:identifier(value.messageId),permissionMessageId:identifier(value.permissionMessageId),
       source:value.source?{tabId:integer(value.source.tabId),documentId:identifier(value.source.documentId),
         browserDocumentId:identifier(value.source.browserDocumentId),routeEpoch:integer(value.source.routeEpoch),sequence:integer(value.source.sequence)}:null};
   }

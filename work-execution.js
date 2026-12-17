@@ -39,13 +39,14 @@
       pair.messageId==='work-'+proof.turnId+'-assistant'&&pair.userMessageId==='work-'+proof.turnId+'-user'&&
       [proof.turnId,proof.userMessageId.slice(5,-5)].includes(pair.realUserMessageId)&&pair.realMessageId===proof.messageId;
   }
-  function completion(view,pair,userMessageId){
+  function executionAssociation(view,pair,userMessageId,terminal=true){
     const user=typeof userMessageId==='string'&&/^work-[0-9a-f-]{36}-user$/.test(userMessageId)?uuid(userMessageId.slice(5,-5)):null;
     if(view?.latestPage!==true||!Array.isArray(view.messages)||view.messages.length>4096||!user||!uuid(pair?.turnId)||user===pair.turnId)return null;
     const nodes=new Map(view.messages.map(m=>[m.id,m]));
     if(nodes.size!==view.messages.length)return null;
     const final=nodes.get(view.current),a=nodes.get(pair.turnId),b=nodes.get(user);
-    if(!final?.complete||final.role!=='assistant'||final.id!==pair.realMessageId||a?.role!=='user'||b?.role!=='user'||
+    if(!final || (terminal ? !final.complete||final.role!=='assistant'||final.id!==pair.realMessageId : !['assistant','tool'].includes(final.role)) ||
+        a?.role!=='user'||b?.role!=='user'||
         !final.exchange||b.exchange!==final.exchange)return null;
     // An in-flight follow-up can start another exchange within the original
     // rendered working turn. All retained members must carry that explicit
@@ -66,8 +67,10 @@
         positions.has(m.parent)&&(positions.get(m.parent)>=positions.get(m.id)||m.id!==a.id&&positions.get(m.parent)<start)))return null;
     const proof=normalize({adapter:'work-execution-v1',route:view.route,turnId:a.id,messageId:final.id,userMessageId,exchangeId:final.exchange,
       ...(grouped?{workingId:working}:{})});
-    return matches(proof,pair)?proof:null;
+    return !terminal||matches(proof,pair)?proof:null;
   }
+  function completion(view,pair,userMessageId){return executionAssociation(view,pair,userMessageId);}
+  function permission(view,turnId,userMessageId){return executionAssociation(view,{turnId},userMessageId,false);}
   // A freshly loaded independent page can verify the already accepted final
   // reply even when the source is scrolled to an older virtualized turn.
   // This only removes an obsolete activity overlay; it never chooses a new head.
@@ -142,6 +145,6 @@
     return {answer:rendered.answer,completedAt:rendered.completedAt,exchange:rendered.exchange,source:'rendered-turn'};
   }
   function boundAnswer(view,...args) { return boundCompletion({view},...args)?.answer || null; }
-  const api={SHAPE,snapshot,normalize,matches,completion,confirmsSavedHead,boundAnswer,boundCompletion,terminalTurn};
+  const api={SHAPE,snapshot,normalize,matches,completion,permission,confirmsSavedHead,boundAnswer,boundCompletion,terminalTurn};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BookmarkWorkExecution=api;
 })(globalThis);

@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.74';
+  const BACKGROUND_VERSION = '0.4.75';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -290,7 +290,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         const p = message.observation || {};
         const boundWork=message.action==='work-bound-complete';
         const replacement = message.action === 'work-recover-head';
-        const executionBasis=(boundWork||replacement||message.action==='work-execution-check'||p.workExecution)?
+        const executionBasis=(boundWork||replacement||message.action==='work-execution-check'||p.workExecution||p.permissionMessageId)?
           await openedArchive.dispatch('reply-check',{id:link.id,sourceTabId:sender.tab.id}):null;
         const executionSnapshot=async(latest=false,earlierTurns)=>{
           const script=earlierTurns?{func:readWorkViewport,args:[link.id,executionBasis.current.userMessageId.slice(5,-5),earlierTurns]}:{
@@ -305,7 +305,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           return frame.result;
         };
         const boundActivity=boundWork?executionBasis.activity:null;
-        let terminalView=null;
+        let terminalView=null,permissionSnapshot=null;
         let replacementSuccessor=false, replacementUserCompletion=false, replacementSupplemental=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
         if (replacement) {
           const activity = executionBasis.activity, saved = executionBasis.current;
@@ -324,7 +324,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           recoveryFromDepartedTab = activity.source.tabId !== sender.tab.id;
           if (recoveryInSameDocument !== (activity.source.browserDocumentId === sender.documentId) ||
               recoveryInSameDocument && (!replacementSuccessor || recoveryFromDepartedTab || activity.source.routeEpoch !== message.routeEpoch ||
-                replacementUserCompletion && (saved.marker?.documentId!==message.documentId || saved.marker.routeEpoch!==message.routeEpoch)) ||
+                replacementUserCompletion && !replacementSupplemental && (saved.marker?.documentId!==message.documentId || saved.marker.routeEpoch!==message.routeEpoch)) ||
               recoveryFromDepartedTab && message.routeEpoch !== 1)
             return {accepted:false,reason:'activity-stale-source'};
         }
@@ -457,8 +457,25 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             }
             if(message.action==='activity-observe') {
               const live=receipt.activityProof,proof=p.proof;
-              if(!live || !proof || ['adapter','route','currentControl','head','replyId','active','complete','output','permission','primaryTurnId','primaryUserMessageId'].some(k=>live[k]!==proof[k]) ||
+              if(!live || !proof || ['adapter','route','currentControl','head','replyId','active','complete','output','permission','primaryTurnId','primaryUserMessageId','permissionTurnId'].some(k=>live[k]!==proof[k]) ||
                   (proof.reacquire ? proof.currentHead!==live.head : proof.currentHead!==live.currentHead))throw Error('reply-route-changed');
+              if(p.permissionMessageId){
+                const activity=executionBasis.activity,history=executionBasis.current,source=activity?.source;
+                const owns=source?.tabId===sender.tab.id && source.browserDocumentId===sender.documentId &&
+                  source.documentId===message.documentId && source.routeEpoch===message.routeEpoch &&
+                  activity.baseReplyRevision<=history?.revision && history.marker?.documentId===message.documentId &&
+                  history.marker.routeEpoch===message.routeEpoch;
+                if(!owns){
+                  const view=await executionSnapshot(true),floor=Math.max(receipt.documentStartedAt||0,history?.observedAt||0);
+                  const association=BookmarkWorkExecution.permission(view,proof.permissionTurnId,history?.userMessageId);
+                  if(!association || association.route!==link.id || !Number.isSafeInteger(view?.sequence) || view.sequence<1 ||
+                      !Number.isSafeInteger(view?.requestedAt) || view.requestedAt<floor || view.requestedAt>Date.now())
+                    throw Error('no-fresh-history');
+                  const snapshot=JSON.stringify([view.sequence,association]);
+                  if(permissionSnapshot && permissionSnapshot!==snapshot)throw Error('reply-route-changed');
+                  permissionSnapshot=snapshot;
+                }
+              }
             }
             if(message.action==='reply-observe' && p.activitySuccessor){
               const live=receipt.successorProof;
@@ -551,6 +568,10 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           // before and after saving its first observation.
           requireSoleChat = !focused && !witnessedCurrent && !basis.activity && basis.current?.phase === 'complete' &&
             p.phase === 'running' && Boolean(p.proof?.primaryTurnId) && await soleOpenChat(live.id, link.id);
+          const isolatedPermission = !focused && !witnessedCurrent && p.phase==='awaiting_permission' &&
+            Boolean(p.permissionMessageId && p.proof?.permissionTurnId && p.proof.permission && p.proof.currentControl) &&
+            await soleOpenChat(live.id,link.id);
+          requireSoleChat ||= isolatedPermission;
           activityCurrentGuard=focused && !witnessedCurrent && !(p.phase==='complete' && p.proof?.complete===true && p.proof?.output===true &&
             p.proof?.active===false && p.proof?.currentControl===false);
           if(p.phase==='complete' && p.proof?.reacquire===true && p.proof.complete===true && p.proof.output===true &&
@@ -561,7 +582,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           }
           const result=await openedArchive.dispatch('activity-observe',{...p,proof:{...p.proof,
               recovery:closedWatch.activityRecovery(sender.tab.id,link.id),departedSource:departedActivity,soleOpenChat:requireSoleChat},id:link.id,sourceTabId:sender.tab.id,
-            source:{...source,current:focused||witnessedCurrent}},undefined,authorizeReply);
+            source:{...source,current:focused||witnessedCurrent||isolatedPermission}},undefined,authorizeReply);
           await closedWatch.observed(sender.tab.id,link.id,result);return result;
         }
         if (message.action === 'reply-observe' && (!Number.isSafeInteger(p.observedAt) || p.observedAt > Date.now() + 1000)) throw new Error();

@@ -412,17 +412,21 @@
   // A background document can first see a run after its saved predecessor has
   // scrolled out. Its own Stop and a uniquely paired current Work turn identify
   // that execution independently of the older bookmark history.
-  function primaryRunningTurn(control, entries, last) {
+  function primaryRunningTurn(control, entries, last, permission = false, document) {
     const primary = control.scope.primary;
     const dialog = 'dialog, [role="dialog"]';
-    if (!primary || !control.stop || last?.author !== 'assistant' ||
-        last.turn.getAttribute('data-talvt-turn-state') !== 'in_progress' ||
+    if (!primary || last?.author !== 'assistant' ||
+        (permission ? !permissionEvidence(last).detected : !control.stop || last.turn.getAttribute('data-talvt-turn-state') !== 'in_progress') ||
         control.input.closest('[data-map-composer-conversation]') !== primary.composer ||
-        control.stop.closest('[data-map-composer-conversation]') !== primary.composer ||
-        control.input.closest(dialog) || control.stop.closest(dialog) ||
-        control.stop.closest('fieldset[disabled], [aria-disabled="true"]') ||
+        !permission && (control.stop.closest('[data-map-composer-conversation]') !== primary.composer ||
+          control.stop.closest(dialog) || control.stop.closest('fieldset[disabled], [aria-disabled="true"]')) ||
+        control.input.closest(dialog) ||
         last.node.closest('[data-chatgpt-conversation-selection-target]') !== primary.transcript ||
         last.node.closest(dialog)) return null;
+    if (permission) {
+      const scroll = recoveryScrollTarget(document, 'chatgpt:'+control.scope.id);
+      if (!scroll || scroll.clientHeight<=0 || Math.abs(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop)>2) return null;
+    }
     const key = last.turn.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.toLowerCase();
     if (!UUID.test(key || '') || last.id !== `work-${key}-assistant`) return null;
     const users = entries.filter(entry => entry.author === 'user' && entry.id === `work-${key}-user`);
@@ -445,8 +449,9 @@
     const rawId=input.closest('[data-map-composer-conversation]')?.getAttribute('data-map-composer-conversation')?.toLowerCase()||null;
     const conversationId=rawId && rawId===control.scope.localId?control.scope.id:rawId;
     const primaryTurn = (!references.length || currentHead) ? primaryRunningTurn(control, entries, last) : null;
+    const permissionTurn = (!references.length || currentHead) ? primaryRunningTurn(control, entries, last, true, document) : null;
     return {adapter:'composer-form-v1',owner,input,conversationId,running:Boolean(stop),currentHead,hasHeadReference:references.length>0,primaryTurn,
-      permission:Boolean(currentHead && permissionEvidence(last).detected)};
+      permissionTurn,permission:Boolean(permissionTurn || currentHead && permissionEvidence(last).detected)};
   }
   // Execution identity is independent of where virtualization places old turns.
   // A unique active assistant can bind an execution; a completed tail alone cannot.

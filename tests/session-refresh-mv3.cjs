@@ -43,6 +43,7 @@ async function main() {
     '-keyout', key, '-out', cert, '-subj', '/CN=chatgpt.com', '-addext', 'subjectAltName=DNS:chatgpt.com'], { windowsHide: true, encoding: 'utf8' });
   assert.equal(generated.status, 0, generated.error?.message || generated.stderr);
   server = https.createServer({ key: await fs.readFile(key), cert: await fs.readFile(cert) }, (req, res) => {
+    if(process.env.WORKBENCH_SUPPLEMENTAL_PERMISSION==='1' && require('./work-supplemental-permission-browser.cjs').serve(req,res))return;
     if(process.env.WORKBENCH_HISTORY_REPLAY==='1' && require('./work-history-replay-browser.cjs').serve(req,res))return;
     if(process.env.WORKBENCH_REPLACED_DOCUMENT==='1' && require('./replaced-document-browser.cjs').serve(req,res))return;
     if(process.env.WORKBENCH_WORK_UNMOUNTED==='1' && require('./work-unmounted-browser.cjs').serve(req,res))return;
@@ -155,6 +156,12 @@ async function main() {
     await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report));
     return;
+  }
+  if(process.env.WORKBENCH_SUPPLEMENTAL_PERMISSION==='1'){
+    report=await require('./work-supplemental-permission-browser.cjs').run({send,runtime,until,worker,origin,version,output});
+    assert.deepEqual(exceptions,[]);report={...report,passed:true,exceptions};
+    await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));
+    console.log(JSON.stringify(report));return;
   }
   if(process.env.WORKBENCH_HISTORY_REPLAY==='1'){report=await require('./work-history-replay-browser.cjs').run({send,runtime,until,worker,target,origin,output,version,extensionRoot});return;}
   if(process.env.WORKBENCH_REPLACED_DOCUMENT==='1'){report=await require('./replaced-document-browser.cjs').run({send,runtime,until,worker,target,origin,output,version,extensionRoot});return;}
