@@ -125,7 +125,7 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
   const mismatch = await command('Page.addScriptToEvaluateOnNewDocument', { source: `
     globalThis.legacyCalls = [];
     Object.defineProperty(globalThis, 'chrome', { configurable:true, value: {
-      runtime: { id:'old-worker', async sendMessage(message) { legacyCalls.push(message.action); return message.action === 'export' ? {ok:true,backup:${JSON.stringify(recovered)}} : {ok:true,state:${JSON.stringify(recovered)},rejected:0}; } },
+      runtime: { id:'old-worker', getURL: path => new URL(path, location.href).href, async sendMessage(message) { legacyCalls.push(message.action); return message.action === 'export' ? {ok:true,backup:${JSON.stringify(recovered)}} : {ok:true,state:${JSON.stringify(recovered)},rejected:0}; } },
       storage: {local:{async get(){return {};},async set(){}},onChanged:{addListener(){}}}
     }});` });
   await command('Page.reload');
@@ -136,7 +136,7 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
   assert.equal(await evaluate('document.querySelector("#add-current").disabled && document.querySelector("#import-button").disabled'), true);
   await click('#filter-unfiled'); assert.equal(await evaluate('document.querySelectorAll(".bookmark").length'), 0);
   await click('#filter-all'); assert.equal(await evaluate('document.querySelectorAll(".bookmark").length'), 10);
-  assert.deepEqual(await evaluate('legacyCalls'), ['load']);
+  assert.deepEqual(await evaluate('legacyCalls.filter(action => !["marker-status", "receiver-status"].includes(action))'), ['load']);
   assert.deepEqual(await evaluate('chrome.runtime.sendMessage({action:"export"}).then(r=>r.backup)'), recovered);
   await shot('legacy-worker-recovered.png');
   await command('Page.removeScriptToEvaluateOnNewDocument', { identifier: mismatch.identifier });
@@ -163,11 +163,12 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
     }};
     const repo = BookmarkRepository.createRepository(local);
     Object.defineProperty(globalThis, 'chrome', { configurable:true, value: {
-      runtime: { id:'test-adapter', connect(){return {postMessage(m){testPanelReports.push(m);},onDisconnect:tabEvents(),disconnect(){this.onDisconnect.emit();}};}, async sendMessage(message) { try {
+      runtime: { id:'test-adapter', getURL: path => new URL(path, location.href).href, connect(){return {postMessage(m){testPanelReports.push(m);},onDisconnect:tabEvents(),disconnect(){this.onDisconnect.emit();}};}, async sendMessage(message) { try {
         // This layout fixture acknowledges grouping; background/API behavior is covered by node:test.
         if (message.action === 'group-created-tab') return {ok:true,grouped:sessionStorage.getItem(key+'-auto-group') !== 'false'};
         if (message.action === 'auto-group-get') return {ok:true,enabled:sessionStorage.getItem(key+'-auto-group') !== 'false'};
         if (message.action === 'auto-group-set') { sessionStorage.setItem(key+'-auto-group',String(message.payload.enabled)); return {ok:true,enabled:message.payload.enabled}; }
+        if (message.action === 'codex-connect') return {ok:true,snapshot:{connected:true,catalog:[]}};
         if (message.action === 'stats-today') return {ok:true,...BookmarkStatistics.closedPeriod(Date.now()),available:false};
         return {ok:true, ...await repo.dispatch(message.action, message.payload)};
       } catch(error) {return {ok:false, error:error.message};} } },
@@ -241,7 +242,7 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
   for (const selector of ['#add-current','#add-codex','#settings-toggle']) {
     await mouseClick(selector);
     if(selector === "#add-current") {assert.equal(await evaluate('document.querySelector("#add-current").title'), "此页面已收藏"); assert.equal(await evaluate('document.querySelector("#editor").open'), false); continue;}
-    assert.equal(await evaluate(`document.querySelector('${selector === '#settings-toggle' ? '#settings' : '#editor'}').open`), true);
+    await waitFor(`document.querySelector('${selector === '#settings-toggle' ? '#settings' : '#editor'}').open`);
     await click(selector === '#settings-toggle' ? '#settings-close' : '#cancel-button');
   }
   results.push('All three top actions are usable with actual mouse input at 260 px');
@@ -328,35 +329,31 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
   assert.equal(await evaluate('location.href'), beforeURL);
   results.push('Session category/unfiled drops preserve metadata; All rejects drops and external link navigation is prevented');
 
-  await drag(item(codexId), item(chatId));
-  assert.equal(await evaluate('document.querySelector("#editor").open'), false);
-  assert.deepEqual(await evaluate('readTestState()'), beforeAll);
-  await drag(item(codexId), cat(secondCategory));
-  await drag(item(codexId), item(chatId));
+  assert.match(await drag(item(codexId), item(chatId)), /drop-target/);
   assert.equal(await evaluate('document.querySelector("#dialog-title").textContent'), '新建项目');
   assert.equal(await evaluate('readTestState().projects.length'), 0);
   await click('#cancel-button');
-  assert.equal(await evaluate('readTestState().projects.length'), 0);
+  assert.deepEqual(await evaluate('readTestState()'), beforeAll);
   await drag(item(codexId), item(chatId));
   await fill('[name=project-name]', '会话研究项目'); await click('#save-button');
   await waitFor('readTestState().projects.length === 1');
   const firstProject = await evaluate('readTestState().projects[0].id');
   assert.equal(await evaluate('readTestState().projects[0].categoryId'), secondCategory);
+  assert.equal(await evaluate(`readTestState().bookmarks.find(b=>b.id===${JSON.stringify(codexId)}).categoryId`), secondCategory);
   assert.equal(await evaluate('document.querySelectorAll(".session-project .bookmark").length'), 2);
   const thirdURL = 'codex://threads/aaaaaaaa-abcd-4000-8000-123456789abc';
   const thirdId = 'codex:aaaaaaaa-abcd-4000-8000-123456789abc';
   await click('#add-codex'); await fill('[name=url]', thirdURL); await fill('[name=title]', '第三条独立会话'); await fill('[name=category]', thirdCategory); await click('#save-button');
-  assert.doesNotMatch(await drag(item(thirdId), `${group(firstProject)} legend`), /drop-target/);
-  await drag(item(thirdId), cat(secondCategory));
   assert.match(await drag(item(thirdId), `${group(firstProject)} legend`, 'middle', 'project-drop.png'), /drop-target/);
   assert.equal(await evaluate('readTestState().bookmarks.every(b=>b.projectId === readTestState().projects[0].id)'), true);
+  assert.equal(await evaluate('readTestState().bookmarks.every(b=>b.categoryId === readTestState().projects[0].categoryId)'), true);
   await click(`${group(firstProject)} [aria-label^="编辑项目"]`); await click('#project-rename'); await fill('[name=project-name]', '用于检查窄侧栏换行的较长项目名称'); await click('#save-button');
   for (const width of [260,320,380,520]) {
     await viewport(width, width <= 320 ? 568 : 800); await layout(); await shot(`grouped-${width}.png`);
     assert.equal(await evaluate('document.querySelector(".session-project").scrollWidth <= document.querySelector(".session-project").clientWidth'), true);
     await click('#settings-toggle'); await layout(); await shot(`settings-${width}.png`); await click('#settings-close');
   }
-  results.push('Same-category session fusion and join; cross-category rejection, rename and 260/320/380/520 grouped/settings layouts');
+  results.push('Cross-category session fusion and join, rename and 260/320/380/520 grouped/settings layouts');
 
   await viewport(320, 720);
   await click(`${item(thirdId)} [aria-label^="编辑收藏"]`);
@@ -365,25 +362,22 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
   assert.equal(await evaluate(`readTestState().bookmarks.find(b=>b.id===${JSON.stringify(thirdId)}).projectId`), null);
   await drag(item(thirdId), cat(thirdCategory));
   await drag(item(chatId), item(thirdId));
-  assert.equal(await evaluate('document.querySelector("#editor").open'), false);
-  assert.equal(await evaluate('readTestState().projects.length'), 0);
+  assert.equal(await evaluate('document.querySelector("#editor").open'), true);
+  assert.equal(await evaluate('readTestState().projects.length'), 1);
   assert.equal(await evaluate(`readTestState().bookmarks.find(b=>b.id===${JSON.stringify(chatId)}).categoryId`), secondCategory);
-  await drag(item(chatId), cat(thirdCategory));
-  await drag(item(chatId), item(thirdId)); await fill('[name=project-name]', '同类别合并'); await click('#save-button');
+  await fill('[name=project-name]', '跨类别合并'); await click('#save-button');
   assert.equal(await evaluate('readTestState().projects.length'), 1);
   assert.equal(await evaluate(`readTestState().bookmarks.find(b=>b.id===${JSON.stringify(codexId)}).projectId`), null);
   const secondProject = await evaluate(`readTestState().bookmarks.find(b=>b.id===${JSON.stringify(thirdId)}).projectId`);
   assert.equal(await evaluate(`readTestState().projects.find(p=>p.id===${JSON.stringify(secondProject)}).categoryId`), thirdCategory);
-  assert.doesNotMatch(await drag(item(codexId), group(secondProject)), /drop-target/);
-  await drag(item(codexId), cat(thirdCategory));
-  await drag(item(codexId), group(secondProject));
+  assert.match(await drag(item(codexId), group(secondProject)), /drop-target/);
   assert.equal(await evaluate('readTestState().projects.length'), 1);
   assert.equal(await evaluate('readTestState().projects[0].id'), secondProject);
   await click(`${group(secondProject)} [aria-label^="编辑项目"]`); await click('#project-dissolve'); await click('#save-button');
   assert.equal(await evaluate('readTestState().projects.length'), 0);
   assert.equal(await evaluate('readTestState().bookmarks.every(b=>b.projectId===null)'), true);
   assert.equal(await evaluate('readTestState().bookmarks.length'), 3);
-  results.push('Drop onto another row detaches without merging; explicit category move, same-category fusion and automatic dissolution');
+  results.push('Project members transfer to a new project with the target row; depleted projects dissolve');
 
   await click(`${item(codexId)} [aria-label^="编辑收藏"]`);
   await fill('[name=title]', '编辑中保留名称');

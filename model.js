@@ -83,6 +83,12 @@
         const entry = { id: item.id.toLowerCase(), title: label(item.title, '收藏名称'), url,
           categoryName: label(item.categoryName, '类别名称', 60), removedAt: timestamp(item.removedAt) };
         if (Object.hasOwn(item, 'categoryId')) entry.categoryId = item.categoryId == null ? null : categoryId(item.categoryId);
+        if (item.project != null) {
+          if (!ownObject(item.project) || !Object.hasOwn(entry, 'categoryId')) throw Error('归档项目格式无效。');
+          const { id, name, survivorId } = item.project;
+          entry.project = { id: categoryId(id), name: label(name, '项目名称', 60) };
+          if (Object.hasOwn(item.project, 'survivorId')) entry.project.survivorId = survivorId == null ? null : label(survivorId, '收藏标识');
+        }
         const previous = entries.get(entry.id);
         if (previous && JSON.stringify(previous) !== JSON.stringify(entry)) throw new Error('归档标识冲突。');
         entries.set(entry.id, entry);
@@ -122,7 +128,8 @@
       const id = categoryId(item.id);
       if (state.projects.some(p => p.id === id)) throw new Error('项目 ID 重复。');
       const category = ensureCategory(state, item.categoryId);
-      state.projects.push({ id, name: label(item.name, '项目名称', 60), categoryId: category });
+      state.projects.push({ id, name: label(item.name, '项目名称', 60), categoryId: category,
+        ...(item.keepSingle === true ? { keepSingle: true } : {}) });
     });
     const bookmarks = new Map();
     for (const item of raw.bookmarks) attempt(() => {
@@ -227,7 +234,11 @@
   function pruneProjects(state) {
     const counts = new Map();
     for (const b of state.bookmarks) if (b.projectId) counts.set(b.projectId, (counts.get(b.projectId) || 0) + 1);
-    const projects = state.projects.filter(p => counts.get(p.id) >= 2);
+    const projects = state.projects.filter(p => counts.get(p.id) >= (p.keepSingle ? 1 : 2)).map(p => {
+      if (!p.keepSingle || counts.get(p.id) === 1) return p;
+      const { keepSingle, ...project } = p;
+      return project;
+    });
     const retained = new Set(projects.map(p => p.id));
     return { ...state, projects, bookmarks: state.bookmarks.map(b => b.projectId && !retained.has(b.projectId) ? { ...b, projectId: null } : b) };
   }
@@ -240,8 +251,7 @@
     const target = state.bookmarks.find(b => b.id === input.targetId);
     const source = state.bookmarks.find(b => b.id === input.sourceId);
     if (!target || !source || target.id === source.id) throw new Error('请选择两个不同的收藏。');
-    if (source.projectId) return source.projectId === target.projectId ? state : detachBookmark(state, source.id);
-    if (target.projectId || source.categoryId !== target.categoryId) return state;
+    if (target.projectId) return state;
     const id = categoryId(input.id);
     if (state.projects.some(p => p.id === id)) throw new Error('项目 ID 已存在。');
     const name = label(input.name, '项目名称', 60);
@@ -254,8 +264,6 @@
     const source = state.bookmarks.find(b => b.id === input.id);
     if (!source) throw new Error('收藏已被移除。');
     if (source.projectId === project.id) return state;
-    if (source.projectId) return detachBookmark(state, source.id);
-    if (source.categoryId !== project.categoryId) return state;
     return pruneProjects({ ...state, bookmarks: state.bookmarks.map(b => b.id === input.id ? { ...b, categoryId: project.categoryId, projectId: project.id, updatedAt: now } : b) });
   }
   function renameProject(state, input) {
@@ -278,6 +286,13 @@
     if (!bookmark) return state;
     const entry = { id: `archive:${crypto.randomUUID()}`, title: bookmark.title, url: bookmark.url,
       categoryName: state.categories.find(item => item.id === bookmark.categoryId)?.name || '未分类', categoryId: bookmark.categoryId, removedAt: now };
+    const project = state.projects.find(item => item.id === bookmark.projectId);
+    if (project) {
+      const peers = state.bookmarks.filter(item => item.projectId === project.id && item.id !== id);
+      entry.project = { id: project.id, name: project.name };
+      // Only this removal can leave the project without enough active members.
+      if (peers.length <= 1) entry.project.survivorId = peers[0]?.id ?? null;
+    }
     return pruneProjects({ ...state, bookmarks: state.bookmarks.filter(item => item.id !== id),
       archive: mergeArchive(state.archive, [entry]) });
   }
@@ -289,19 +304,42 @@
   function editArchive(state, input) {
     const entry = state.archive?.find(item => item.id === input.id);
     if (!entry) throw Error('归档已被恢复或移除，请重新打开列表。');
-    const category = state.categories.find(c => c.id === input.categoryId);
-    return { ...state, archive: state.archive.map(item => item.id === entry.id ? { ...item,
-      title: label(input.title, '收藏名称'), categoryId: category?.id || null, categoryName: category?.name || '未分类' } : item) };
+    const selectedCategory = Object.hasOwn(input, 'categoryId') ? input.categoryId : archiveCategory(state, entry);
+    const category = state.categories.find(c => c.id === selectedCategory);
+    const categoryId = category?.id ?? null;
+    const title = Object.hasOwn(input, 'title') ? label(input.title, '收藏名称') : entry.title;
+    const edited = { ...entry, title, categoryId, categoryName: category?.name || '未分类' };
+    if (categoryId !== entry.categoryId) delete edited.project;
+    return { ...state, archive: state.archive.map(item => item.id === entry.id ? edited : item) };
   }
   function restoreArchive(state, input, now = Date.now()) {
-    const edited = editArchive(state, input), entry = edited.archive.find(item => item.id === input.id);
+    const edited = editArchive(state, input);
+    const entry = edited.archive.find(item => item.id === input.id);
     const link = entry.url === 'https://chatgpt.com/dots/home' ?
       { kind: 'dots', id: `dots:${crypto.randomUUID()}`, url: entry.url, binding: null } :
       entry.url === 'https://chatgpt.com/' ? demoLink({ kind: 'demo', id: DEMO_IDS[0], url: entry.url }) : normalizeURL(entry.url);
     if (link.kind !== 'dots' && state.bookmarks.some(b => b.id === link.id || b.url === link.url)) throw Error('此链接已收藏，请先处理已有收藏；归档已保留。');
     if (state.bookmarks.length >= MAX_ITEMS) throw Error('收藏数量已达上限。');
     const bookmark = { ...link, title: entry.title, categoryId: entry.categoryId, projectId: null, createdAt: now, updatedAt: now };
-    return { ...state, bookmarks: [bookmark, ...state.bookmarks], archive: state.archive.filter(item => item.id !== entry.id) };
+    let projects = state.projects, bookmarks = state.bookmarks;
+    if (entry.project) {
+      const { id, name } = entry.project;
+      const live = projects.find(project => project.id === id);
+      if (live?.categoryId === entry.categoryId) bookmark.projectId = id;
+      if (!live) {
+        const dissolution = edited.archive.findLast(item => item.categoryId === entry.categoryId &&
+          item.project?.id === id && Object.hasOwn(item.project, 'survivorId'));
+        if (dissolution) {
+          const survivor = bookmarks.find(item => item.id === dissolution.project.survivorId &&
+            item.categoryId === entry.categoryId && item.projectId === null);
+          projects = [...projects, { id, name: dissolution.project.name, categoryId: entry.categoryId,
+            ...(!survivor ? { keepSingle: true } : {}) }];
+          if (survivor) bookmarks = bookmarks.map(item => item === survivor ? { ...item, projectId: id } : item);
+          bookmark.projectId = id;
+        }
+      }
+    }
+    return pruneProjects({ ...state, projects, bookmarks: [bookmark, ...bookmarks], archive: state.archive.filter(item => item.id !== entry.id) });
   }
   function mergeImport(state, raw) {
     const incoming = normalizeState(raw, { strict: true }).state;
@@ -318,17 +356,30 @@
     }
     // Existing entries win; importing the same backup is idempotent.
     const ids = new Set(result.bookmarks.map(b => b.id));
+    const importedMembers = new Set(incoming.bookmarks.filter(b => !ids.has(b.id)).map(b => b.projectId));
+    const archivedProjects = (incoming.archive || []).filter(entry => entry.project &&
+      (entry.categoryId === null || mapping.has(entry.categoryId)));
+    const projects = new Map(archivedProjects.map(entry => [entry.project.id, { ...entry.project, categoryId: entry.categoryId }]));
+    for (const project of incoming.projects) if (importedMembers.has(project.id) || projects.has(project.id)) projects.set(project.id, project);
+    const knownProjects = new Map((state.archive || []).filter(entry => entry.project)
+      .map(entry => [entry.project.id, { ...entry.project, categoryId: entry.categoryId }]));
+    for (const project of result.projects) knownProjects.set(project.id, project);
+    const previousArchive = new Map((state.archive || []).map(entry => [entry.id, entry]));
     const projectMapping = new Map();
-    for (const p of incoming.projects) {
-      if (!incoming.bookmarks.some(b => b.projectId === p.id && !ids.has(b.id))) continue;
+    for (const entry of archivedProjects) {
+      const previous = previousArchive.get(entry.id);
+      if (previous?.project) projectMapping.set(entry.project.id, previous.project.id);
+    }
+    for (const p of projects.values()) {
       const category = mapping.get(p.categoryId) ?? null;
-      const same = result.projects.find(q => q.id === p.id && q.name === p.name && q.categoryId === category);
-      let id = same?.id ?? p.id;
+      const existing = knownProjects.get(p.id);
+      const mapped = projectMapping.get(p.id) ?? (existing?.name === p.name && existing.categoryId === category ? p.id : null);
+      let id = mapped ?? p.id;
       let suffix = 1;
-      if (!same) {
-        while (result.projects.some(q => q.id === id)) id = `${p.id.slice(0, 65)}_import_${suffix++}`;
+      if (!mapped) while (knownProjects.has(id)) id = `${p.id.slice(0, 65)}_import_${suffix++}`;
+      if (importedMembers.has(p.id) && !result.projects.some(project => project.id === id))
         result.projects.push({ ...p, id, categoryId: category });
-      }
+      knownProjects.set(id, p);
       projectMapping.set(p.id, id);
     }
     for (const b of incoming.bookmarks) {
@@ -339,8 +390,14 @@
       // Archived category names are historical labels, but their live IDs must
       // follow the same import mapping as active bookmarks. A deleted source
       // category cannot attach to an unrelated destination with the same ID.
-      const archive=(incoming.archive||[]).map(entry=>Object.hasOwn(entry,'categoryId')?
-        {...entry,categoryId:mapping.get(entry.categoryId)??null}:entry);
+      const archive = (incoming.archive || []).map(entry => {
+        if (!Object.hasOwn(entry, 'categoryId')) return entry;
+        const mapped = { ...entry, categoryId: mapping.get(entry.categoryId) ?? null };
+        if (entry.project && (entry.categoryId === null || mapping.has(entry.categoryId)))
+          mapped.project = { ...entry.project, id: projectMapping.get(entry.project.id) };
+        else delete mapped.project;
+        return mapped;
+      });
       result.archive = mergeArchive(state.archive, archive);
     }
     return pruneProjects(result);

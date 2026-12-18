@@ -908,8 +908,7 @@
       const source = state.bookmarks.find(b => b.id === dragging.id);
       const target = kind === 'project' ? state.projects.find(p => p.id === id) : state.bookmarks.find(b => b.id === id);
       if (!source || !target || kind === 'bookmark' && source.id === id) return null;
-      if (source.projectId) return source.projectId === (kind === 'project' ? id : target.projectId) ? null : 'project-detach';
-      if (source.categoryId !== target.categoryId) return null;
+      if (kind === 'project' && source.projectId === id) return null;
       return kind === 'project' ? 'project-join' : 'project-create';
     };
     node.addEventListener('dragover', event => {

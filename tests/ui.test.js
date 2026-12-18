@@ -196,6 +196,24 @@ test('0.4.23 independent archive drag restores without dispatching active move a
   assert.equal(f.stored.sessionBookmarksRemoved.archive.length, 0);
 });
 
+test('the archive restore button returns a session to its original category and project', async t => {
+  const f = panelFixture(); t.after(f.close); await flush();
+  const id = n => M.normalizeURL(chat(n)).id;
+  await f.repo.dispatch('add', { url: chat(2), title: '伙伴', categoryId: 'b' });
+  await f.repo.dispatch('project-create', { name: '原项目', sourceId: id(1), targetId: id(2) });
+  const project = f.stored.sessionBookmarks.projects[0];
+  await f.repo.dispatch('remove', { id: id(1) });
+  assert.deepEqual(f.stored.sessionBookmarks.projects, []);
+  await f.document.getElementById('filter-removed').click(); await flush();
+  const entry = f.stored.sessionBookmarksRemoved.archive[0];
+  await f.document.querySelector(`[data-focus-key="archive-edit:${entry.id}"]`).click();
+  await f.document.getElementById('delete-button').click(); await flush();
+  assert.equal(f.stored.sessionBookmarksSelectedCategory, 'b');
+  assert.deepEqual(f.stored.sessionBookmarks.projects, [project]);
+  assert.equal(f.document.querySelector(`[data-project-id="${project.id}"]`).querySelectorAll('.bookmark').length, 2);
+  assert.deepEqual(f.stored.sessionBookmarksRemoved.archive, []);
+});
+
 test('passive unread events update the existing Dots badge and tooltip without enabling eligibility or navigating', async t => {
   const f = panelFixture({ manualPro:true });t.after(f.close);await flush();
   const get=id=>f.document.getElementById(id);
@@ -273,7 +291,7 @@ test('manual Pro replay includes the existing Dots step despite shown history an
  await get('tutorial-skip').click();await flush();assert.equal(get('tutorial').open,false);assert.equal(get('dots-guide').open,false);
  assert.equal(f.stored.sessionBookmarksManualPro,false);assert.deepEqual(f.stored.sessionBookmarksDotsGuide,shown);
 });
-test('058 row drops reject cross categories and prioritize leaving projects in a full list', async t => {
+test('row drops move sessions across categories and project members can join another project', async t => {
   const f = panelFixture(); t.after(f.close); await flush();
   for (let n = 2; n <= 30; n++) await f.repo.dispatch('add', { url: chat(n), title: `会话${n}`, categoryId: n === 2 ? 'a' : 'b' });
   await flush();
@@ -282,25 +300,27 @@ test('058 row drops reject cross categories and prioritize leaving projects in a
   const row = n => f.document.querySelector(`[data-bookmark-id="${id(n)}"]`);
   let writes = 0; const set = f.api.storage.local.set;
   f.api.storage.local.set = async data => { if (data.sessionBookmarks) writes++; return set(data); };
+  const get = id => f.document.getElementById(id);
+  const saved = n => f.stored.sessionBookmarks.bookmarks.find(b => b.id === id(n));
   await drag058(f, id(1), row(2));
-  assert.equal(f.document.getElementById('editor').open, false);
+  assert.equal(get('editor').open, true);
   assert.equal(writes, 0);
-  await f.repo.dispatch('project-create', { name: 'P', sourceId: id(1), targetId: id(3) });
-  await flush(); writes = 0;
-  await drag058(f, id(1), row(3)); assert.equal(writes, 0);
-  await drag058(f, id(1), row(2));
-  assert.equal(f.document.getElementById('editor').open, false);
-  assert.equal(f.stored.sessionBookmarks.bookmarks.find(b => b.id === id(1)).projectId, null);
-  assert.equal(f.stored.sessionBookmarks.bookmarks.find(b => b.id === id(1)).categoryId, 'b');
-  assert.equal(f.stored.sessionBookmarks.projects.length, 0);
-  assert.equal(f.document.getElementById('status').textContent, '');
-  await f.repo.dispatch('project-create', { name: 'P', sourceId: id(1), targetId: id(3) });
+  f.document.querySelector('[name="project-name"]').value = 'P';
+  await get('editor-form').emit('submit'); await flush();
+  assert.equal(saved(1).categoryId, 'a'); assert.equal(saved(1).projectId, saved(2).projectId);
+  assert.equal(writes, 1);
+  await drag058(f, id(1), row(2)); assert.equal(writes, 1);
   await f.repo.dispatch('project-create', { name: 'Q', sourceId: id(4), targetId: id(5) });
   await flush();
   await drag058(f, id(1), row(4));
-  assert.equal(f.stored.sessionBookmarks.bookmarks.find(b => b.id === id(1)).projectId, null);
+  assert.equal(get('editor').open, false);
+  assert.equal(saved(1).categoryId, 'b'); assert.equal(saved(1).projectId, saved(4).projectId);
+  assert.equal(saved(2).projectId, null);
   assert.equal(f.stored.sessionBookmarks.projects.length, 1);
-  assert.equal(f.stored.sessionBookmarks.bookmarks.filter(b => b.projectId).length, 2);
+  const project = f.document.querySelector(`[data-project-id="${saved(4).projectId}"]`);
+  await drag058(f, id(2), project);
+  assert.equal(saved(2).categoryId, 'b'); assert.equal(saved(2).projectId, saved(4).projectId);
+  assert.equal(get('status').textContent, '');
 });
 
 test('the single manual Pro checkbox defaults off, persists both choices, and legacy invalidation never changes eligibility',async t=>{

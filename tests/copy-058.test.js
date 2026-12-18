@@ -7,7 +7,7 @@ test('060 tutorial bodies preserve approved text and the requested close/new spl
   const expected = {
     collect: '收藏当前对话，默认放入当前打开的类别，没有打开的类别则放入未分类。',
     quick: '侧栏关闭状态下，可以点击页面右侧的悬浮球将当前页面快速收藏到“未分类”。',
-    organize: '可以拖动会话来调整类别。\n\n项目是可选的结构，把多个会话拖动到一起可以形成项目，只有同类别的会话可以形成项目。',
+    organize: '可以拖动会话来调整类别。\n\n项目是可选的结构，把多个会话拖动到一起可以形成项目。',
     open: '已打开的 ChatGPT 会话会拥有边框，当前正在查看的会话会被高亮。',
     close: '点这里会关闭该会话的标签页，不会删除对该会话的收藏哦。',
     new: '此处可以跳转 ChatGPT 新对话界面。',
