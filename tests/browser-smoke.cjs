@@ -42,7 +42,7 @@ function send(method, params = {}, sessionId) {
 async function main() {
   await fs.mkdir(profile, { recursive: true });
   const extensionRoot = process.env.REPLY_EXTENSION_ROOT || root;
-  edge = spawn(executable, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', ...(process.env.REPLY_LIVE_ONLY === '1' ? ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] : []), '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...(process.env.MV3_ONLY === '1' || process.env.REPLY_LIVE_ONLY === '1' || (process.env.SESSION_REFRESH_047 === '1' || process.env.SESSION_REFRESH_048 === '1') ? [`--load-extension=${extensionRoot}`, `--disable-extensions-except=${extensionRoot}`] : []), 'about:blank'], { windowsHide: true, stdio: 'ignore' });
+  edge = spawn(executable, ['--headless=new', ...(process.env.ANNOTATION_RECOVERY === '1' ? ['--edge-skip-compat-layer-relaunch'] : []), '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', ...(process.env.REPLY_LIVE_ONLY === '1' ? ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] : []), '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...(process.env.MV3_ONLY === '1' || process.env.REPLY_LIVE_ONLY === '1' || (process.env.SESSION_REFRESH_047 === '1' || process.env.SESSION_REFRESH_048 === '1') ? [`--load-extension=${extensionRoot}`, `--disable-extensions-except=${extensionRoot}`] : []), 'about:blank'], { windowsHide: true, stdio: 'ignore' });
   const spawned = new Promise((resolve, reject) => { edge.once('spawn', resolve); edge.once('error', reject); });
   await spawned;
   let port;
@@ -77,6 +77,11 @@ ${JSON.stringify({exceptions,status:await evaluate('document.querySelector("#sta
     const result = await command('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile(path.join(output, name), Buffer.from(result.data, 'base64'));
   };
+  if (process.env.ANNOTATION_RECOVERY === '1') {
+    await command('Page.enable'); await command('Runtime.enable');
+    await require('./annotation-recovery-browser.cjs')({ command, evaluate, waitFor, socket });
+    assert.deepEqual(exceptions, []); return;
+  }
   if (process.env.INTERACTION_058 === '1') {
     await command('Page.enable'); await command('Runtime.enable');
     await require('./interaction-browser.cjs')({ command, evaluate, waitFor, shot, root, output, version });

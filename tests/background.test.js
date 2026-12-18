@@ -59,7 +59,7 @@ test('后台启动、安装与浏览器启动均设置工具栏打开原生侧�
   assert.equal(manifest.side_panel.default_path, 'panel.html');
   assert.equal(manifest.action.default_popup, undefined);
   assert.deepEqual(manifest.host_permissions, ['https://chatgpt.com/*']);
-  assert.deepEqual(manifest.content_scripts, [{matches:['https://chatgpt.com/*'],js:['network-metadata.js','work-execution.js','work-execution-page.js'],run_at:'document_start',world:'MAIN',all_frames:false},
+  assert.deepEqual(manifest.content_scripts, [{matches:['https://chatgpt.com/*'],js:['network-metadata.js','work-execution.js','work-execution-page.js','annotation-recovery.js'],run_at:'document_start',world:'MAIN',all_frames:false},
     { matches: ['https://chatgpt.com/*'], js: ['work-execution.js', 'model.js', 'libraries.js', 'collection-lifecycle.js', 'chatgpt-dom.js', 'statistics.js', 'onboarding.js', 'quick-button.js', 'quick-guide.js', 'diagnostics.js', 'content.js'], run_at: 'document_idle', all_frames: false },
     { matches: ['https://chatgpt.com/*'], exclude_matches: ['https://chatgpt.com/settings*'], js: ['dots-unread.js'], run_at: 'document_idle', all_frames: false }]);
 });

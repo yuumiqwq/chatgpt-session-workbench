@@ -21,7 +21,7 @@
   "content_scripts": [
     {
       "matches": ["https://chatgpt.com/*"],
-      "js": ["network-metadata.js", "work-execution.js", "work-execution-page.js"],
+      "js": ["network-metadata.js", "work-execution.js", "work-execution-page.js", "annotation-recovery.js"],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": false
