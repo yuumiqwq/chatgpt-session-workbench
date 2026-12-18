@@ -1,5 +1,7 @@
 # ChatGPT 集成工作台
 
+[English](README.en.md)
+
 工作台是用于 Microsoft Edge 的会话管理侧栏，可以集中收藏 ChatGPT 和本机 Codex 会话，为不同任务整理独立的工作空间，并通过状态标记跟进回复与授权请求。
 
 正式版：**0.4.74** · [下载安装包](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/latest)
