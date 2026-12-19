@@ -2,8 +2,29 @@
   'use strict';
   const HOST = 'com.chatgpt_session_workbench.codex';
   const CHANNEL = 'session-bookmarks-codex';
+  const OPEN_KEY = 'sessionBookmarksOpenedCodex';
   const MAX_AGE = 15000;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const isCodexId = id => typeof id === 'string' && id.startsWith('codex:') && UUID.test(id.slice(6));
+  function openedEntries(value) {
+    return new Map(Array.isArray(value) ? value.filter(pair =>
+      Array.isArray(pair) && pair.length === 2 && isCodexId(pair[0]) && typeof pair[1] === 'string' && UUID.test(pair[1])) : []);
+  }
+  function createOpenState(storage) {
+    let updates = Promise.resolve();
+    return function setOpen({ id, opened } = {}) {
+      if (!isCodexId(id) || typeof opened !== 'boolean') return Promise.reject(Error('Codex 会话标识无效。'));
+      const result = updates.then(async () => {
+        const current = openedEntries((await storage.get(OPEN_KEY))[OPEN_KEY]);
+        if (current.has(id) === opened) return;
+        if (opened) current.set(id,crypto.randomUUID());
+        else current.delete(id);
+        await storage.set({ [OPEN_KEY]: [...current] });
+      });
+      updates = result.catch(() => {});
+      return result;
+    };
+  }
   const emptySnapshot = () => ({ connected: false, threads: [], activeThreadId: null,
     capabilities: { completion: false, approval: false, activeThread: false } });
   function normalizeSnapshot(value, expected, now = Date.now()) {
@@ -169,7 +190,7 @@
       destroy() { stopped = true; disconnect(); }
     };
   }
-  const api = { HOST, CHANNEL, MAX_AGE, emptySnapshot, normalizeSnapshot, isFresh, isActive, applyToState, createService };
+  const api = { HOST, CHANNEL, OPEN_KEY, MAX_AGE, openedEntries, createOpenState, emptySnapshot, normalizeSnapshot, isFresh, isActive, applyToState, createService };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BookmarkCodexStatus = Object.freeze(api);
 })(globalThis);

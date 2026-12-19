@@ -34,6 +34,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
   const activeRepository = { dispatch(action, payload, ...args) {
     return repository.dispatch(action, action === 'load' ? { ...payload, activeOnly: true } : payload, ...args);
   } };
+  const codexOpenState = BookmarkCodexStatus.createOpenState(chrome.storage.session);
   const codexStatus = BookmarkCodexStatus.createService({ browser: chrome, repository: activeRepository,
     onDisconnect() {
       void chrome.runtime.sendMessage?.({ channel: BookmarkCodexStatus.CHANNEL, action: 'disconnected' }).catch(() => {});
@@ -705,6 +706,10 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           diagnostic.bookmarkOpen = await bookmarkOpen.snapshot(message.payload?.targetId);
           respond({ ok: true, diagnostic });
         }, () => respond({ ok: false, error: '状态诊断读取失败。' }));
+      return true;
+    }
+    if (message.action === 'codex-open-state') {
+      codexOpenState(message.payload).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
       return true;
     }
     if (message.action === 'codex-status') {

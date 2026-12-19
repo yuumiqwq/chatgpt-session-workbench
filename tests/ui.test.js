@@ -832,7 +832,7 @@ test('archive links share Dots, home and native Codex navigation while preservin
   let prevented = false;
   await row(2).querySelector('.bookmark-link').emit('click', { preventDefault() { prevented = true; } });
   assert.equal(prevented, false); assert.equal(row(2).querySelector('.bookmark-link').href, urls[2]);
-  assert.equal(row(2).querySelector('.close-tab'), null);
+  assert.equal(row(2).querySelector('.close-tab').disabled, true);
   await row(0).querySelector('.close-tab').click(); await flush();
   assert.equal(f.closes.length, 1); assert.equal(f.closes[0].id, 10);
   assert.deepEqual(f.stored.sessionBookmarks, before.sessionBookmarks);

@@ -97,11 +97,20 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
       const other=document.querySelector('[data-bookmark-id="chatgpt:${runId}"] .reply-marker')?.textContent==='!';
       return {marker:row?.querySelector('.reply-marker')?.textContent||'',
         count:Number(document.querySelector('.reply-count')?.textContent)-Number(other)||0,
-        outlined:row?.classList.contains('tab-open'),active:row?.classList.contains('tab-active')};
+        outlined:row?.classList.contains('tab-open'),active:row?.classList.contains('tab-active'),
+        closeEnabled:row?.querySelector('.close-tab')?.disabled===false};
     })()`);
+    const openCodex = () => panel(`(() => {
+      const link=document.querySelector('[data-bookmark-id="codex:${id}"] .bookmark-link');
+      link.addEventListener('click',event=>event.preventDefault(),{once:true});
+      link.click();
+      return link.href;
+    })()`);
+    const closeCodex = () => panel(`document.querySelector('[data-bookmark-id="codex:${id}"] .close-tab').click()`);
     const expect = async (marker, label, outlined = false) => {
       const at = Date.now();
-      await until(view, value => value.marker === marker && value.outlined === outlined && value.count === Number(marker==='!'), label);
+      await until(view, value => value.marker === marker && value.outlined === outlined &&
+        value.closeEnabled === outlined && value.count === Number(marker==='!'), label);
       timings.push({ label, elapsedMs: Date.now() - at });
     };
     await expect('!', 'resumed completed rollout renders red');
@@ -109,7 +118,10 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
     assert.equal(lastSnapshot.threads[0].phase, 'complete'); checks.push('new suffixed rollout overrides the old incomplete file and renders red/count 1 through the real host');
     turn = 'second'; revision++;
     await fs.appendFile(resumed, start(turn) + record('response_item', { type: 'message', role: 'user', content: ['PRIVATE'] }));
-    await expect('', 'new user clears red and shows the open outline', true); checks.push('a generating thread clears red and uses the open outline');
+    await expect('', 'generation clears red and leaves the closed card without an outline');
+    assert.equal((await order()).projectFirst,false);
+    assert.equal(await openCodex(),`codex://threads/${id}`);
+    await expect('', 'manual open shows the gray outline and makes close available', true);
     assert.equal((await view()).active, false);
     assert.deepEqual(await order(),{projectFirst:true,firstMember:`codex:${id}`});
     await worker(`chrome.tabs.create({url:'https://chatgpt.com/c/${runId}',active:false})`);
@@ -125,26 +137,34 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
       assert.equal(insets.length,2);
       for (const [left,right] of insets) assert.ok(left>0 && Math.abs(left-right)<0.25, `${width}px project insets: ${left}, ${right}`);
     }
-    checks.push('opened ChatGPT and generating Codex outlines have symmetric project insets from 260 to 520 px');
+    checks.push('opened ChatGPT and manually opened Codex outlines have symmetric project insets from 260 to 520 px');
     await fs.appendFile(resumed, record('response_item', { type: 'function_call', name: 'shell', arguments: 'PRIVATE' }));
     approvalIds = [1, 2]; revision++;
-    await expect('?', 'pending approval shows green'); checks.push('current approval fixture reaches the real host and displays green');
+    await expect('?', 'pending approval shows green while keeping the open outline', true);
+    assert.equal((await order()).firstMember,`codex:${id}`);
+    await closeCodex();
+    await expect('?', 'close removes the outline but keeps the current approval');
     assert.equal((await order()).firstMember,`chatgpt:${runId}`);
     approvalIds = [2]; revision++;
     const partialSequence = lastSnapshot.sequence;
     await until(() => lastSnapshot?.sequence, sequence => sequence > partialSequence + 1, 'subsequent poll');
     assert.equal((await view()).marker, '?');
     approvalIds = []; revision++;
-    await expect('', 'all approvals resolved', true); checks.push('multiple approvals remain green until all resolve and generation resumes');
+    await expect('', 'all approvals resolve without reopening Codex');
+    await openCodex();
+    await expect('', 'manual reopen joins behind the already open ChatGPT', true);
     assert.equal((await order()).firstMember,`chatgpt:${runId}`);
-    checks.push('Codex moves its project into the open region, shares opening order with ChatGPT, and rejoins after previously open tabs');
+    checks.push('manual Codex open and close share ChatGPT ordering independently of generation and approval');
     approvalIds = [1]; revision++;
     const before = lastSnapshot.sequence; await until(() => lastSnapshot?.sequence, sequence => sequence > before, 'stale request poll');
     assert.equal((await view()).marker, ''); checks.push('a resolved approval ID does not revive green');
     await fs.appendFile(resumed, final(turn));
-    await expect('!', 'current task completion renders red'); checks.push('matching final completion returns red/count 1 despite late approval metadata');
+    await expect('!', 'current task completion renders red while keeping the outline', true);
     transport = false;
-    await expect('', 'disconnect removes stale marker'); checks.push('native disconnect removes stale markers and leaves stored bookmarks unchanged');
+    await expect('', 'disconnect removes stale marker and keeps the manual outline', true);
+    await closeCodex();
+    await expect('', 'close still works while the host is disconnected');
+    checks.push('completion and disconnect leave the manually opened card until it is closed');
     assert.equal((await worker(`repository.dispatch('load').then(r=>r.state.bookmarks.find(b=>b.id==='codex:${id}').replyState)`)) || null, null);
     assert.equal(stderr, '');
     const report = { passed: true, browser: version.product, checks, timings, nativeHost: process.env.WORKBENCH_NATIVE_HOST,

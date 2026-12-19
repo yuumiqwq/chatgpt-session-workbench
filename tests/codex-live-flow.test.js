@@ -54,17 +54,18 @@ async function contractFixture(panelOptions) {
     release: () => held?.(), tick: async () => { await f.advance(2000); await flush(); } };
 }
 
-test('capability contract: active selection and approval lifecycle render in both live panels without changing other sessions', async () => {
+test('approval and completion render in both panels without native selection setting the outline', async () => {
   const c = await contractFixture();
   for (const panel of c.panels) {
-    assert.equal(row(panel).classList.contains('tab-active'), true);
+    assert.equal(row(panel).classList.contains('tab-active'), false);
+    assert.equal(row(panel).classList.contains('tab-open'), false);
     assert.equal(marker(panel), '!'); assert.equal(marker(panel, other), '');
     assert.equal(row(panel, other).classList.contains('tab-active'), false);
   }
   c.set({ phase: 'awaiting_permission', active: other }); await c.tick();
   for (const panel of c.panels) {
     assert.equal(marker(panel), '?'); assert.equal(row(panel).classList.contains('tab-active'), false);
-    assert.equal(row(panel, other).classList.contains('tab-active'), true);
+    assert.equal(row(panel, other).classList.contains('tab-active'), false);
     assert.equal(marker(panel, other), '');
   }
   for (const resolution of ['approved', 'denied']) {
@@ -77,7 +78,7 @@ test('capability contract: active selection and approval lifecycle render in bot
   c.set({ phase: 'generating', author: 'user', active: id }); await c.tick();
   for (const panel of c.panels) {
     assert.equal(marker(panel), '');
-    assert.equal(row(panel).classList.contains('tab-open'),true);
+    assert.equal(row(panel).classList.contains('tab-open'),false);
     assert.equal(row(panel).classList.contains('tab-active'),false);
   }
   assert.ok(c.f.values.sessionBookmarks.bookmarks.every(b => b.kind !== 'codex' || !b.replyState), 'native state is transient');
@@ -100,21 +101,35 @@ test('unsupported capabilities do not display invented active or permission stat
   c.port().onDisconnect.emit();
 });
 
-test('a generating Codex thread has the open outline without an active selection or browser tab', async () => {
+test('opening and closing Codex is shared across panels and independent of reply state', async () => {
   const c = await contractFixture();
-  for (const [phase, outlined] of [['complete',false],['generating',true],['awaiting_permission',false],['generating',true]]) {
-    c.set({enabled:false,phase,author:phase==='generating'?'user':'assistant'});
-    await c.tick();
-    for (const panel of c.panels) {
-      assert.equal(row(panel).classList.contains('tab-open'),outlined);
+  const before=structuredClone(c.f.values.sessionBookmarks);
+  const isOpen = panel => row(panel).classList.contains('tab-open');
+  const close = panel => row(panel).querySelector('.close-tab');
+  c.set({phase:'generating',author:'user'}); await c.tick();
+  assert.ok(c.panels.every(panel => !isOpen(panel) && close(panel).disabled));
+  const link = row(c.panels[0]).querySelector('.bookmark-link');
+  assert.equal(link.href,`codex://threads/${id}`);
+  await link.click(); await flush();
+  assert.ok((await c.f.chrome.storage.session.get('sessionBookmarksOpenedCodex')).sessionBookmarksOpenedCodex?.length,
+    c.panels[0].getElementById('status').textContent);
+  await waitFor(() => c.panels.every(isOpen));
+  const restored=await c.f.mountPanel();
+  await waitFor(() => isOpen(restored));
+  for (const [phase, author] of [['complete','assistant'],['awaiting_permission','tool'],['generating','user']]) {
+    c.set({phase,author}); await c.tick();
+    for (const panel of [...c.panels,restored]) {
+      assert.equal(isOpen(panel),true);
       assert.equal(row(panel).classList.contains('tab-active'),false);
       assert.equal(row(panel).querySelector('.bookmark-link').getAttribute('aria-current'),null);
-      assert.equal(row(panel).querySelector('.close-tab'),null);
+      assert.equal(close(panel).disabled,false);
       assert.equal(row(panel,other).classList.contains('tab-open'),false);
     }
   }
+  await close(c.panels[1]).click();
+  await waitFor(() => [...c.panels,restored].every(panel => !isOpen(panel) && close(panel).disabled));
+  assert.deepEqual(c.f.values.sessionBookmarks,before);
   c.port().onDisconnect.emit(); await flush();
-  for (const panel of c.panels) assert.equal(row(panel).classList.contains('tab-open'),false);
 });
 
 test('unchanged native observations renew freshness without replacing focused panel rows', async () => {

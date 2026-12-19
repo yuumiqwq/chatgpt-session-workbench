@@ -24,27 +24,28 @@ test('projects remain whole and use any open member, including hidden matches', 
   assert.deepEqual(sortByOpen(items.slice(0,3),new Map([[chat(3),1]])).map(i=>i.baseIndex),[2,0,1]);
 });
 
-test('a generating Codex thread shares tab opening order and rejoins at the end when it starts again', async () => {
+test('a manually opened Codex thread shares tab opening order and rejoins at the end on reopen', async () => {
   const id = n => `chatgpt:${String(n).padStart(8,'0')}-abcd-4000-8000-123456789abc`;
   const makeTab = n => ({id:n,url:'https://chatgpt.com/c/'+id(n).slice(8)});
-  const codex = 'codex:00000003-abcd-4000-8000-123456789abc', generating = new Set([codex]);
+  const codex = 'codex:00000003-abcd-4000-8000-123456789abc', opened = new Map([[codex,'first']]);
   const created = event(), tabs = [makeTab(1)];
   let snapshot;
   const tracker = createTabTracker({tabs:{query:async()=>tabs,onCreated:created}},value=>snapshot=value);
   const items = [make(0,[id(2)]),make(1,[codex]),make(2,[id(1)])];
-  const positions = ids => sortByOpen(items,tracker.includeGeneratingCodex(snapshot.openOrder,ids)).map(item=>item.baseIndex);
+  const positions = ids => sortByOpen(items,tracker.includeOpenedCodex(snapshot.openOrder,ids)).map(item=>item.baseIndex);
   try {
     await tracker.refresh();
-    assert.deepEqual(positions(generating),[2,1,0]);
+    assert.deepEqual(positions(opened),[2,1,0]);
     tabs.push(makeTab(2));
     await created.emit(tabs.at(-1));
     await tracker.refresh();
-    assert.deepEqual(positions(generating),[2,1,0]);
+    assert.deepEqual(positions(opened),[2,1,0]);
     assert.deepEqual([...snapshot.openIds],[id(1),id(2)]);
-    assert.deepEqual(positions(new Set()),[2,0,1]);
-    assert.deepEqual(positions(generating),[2,0,1]);
+    opened.set(codex,'reopened');
+    assert.deepEqual(positions(opened),[2,0,1]);
+    assert.deepEqual(positions(new Map()),[2,0,1]);
     await tracker.refresh();
-    assert.deepEqual(positions(generating),[2,0,1]);
+    assert.deepEqual(positions(opened),[2,0,1]);
   } finally { tracker.destroy(); }
 });
 

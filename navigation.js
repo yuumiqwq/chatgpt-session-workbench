@@ -80,7 +80,7 @@
     let firstSnapshot = true;
     let nextOrder = 0;
     const tabOrders = new Map();
-    const generatingCodexOrders = new Map();
+    const codexOrders = new Map();
     const subscriptions = [];
     let lastSnapshot = null;
     function observe(tab, initialOrder) {
@@ -147,16 +147,21 @@
       if (!event?.addListener) continue;
       event.addListener(listener); subscriptions.push([event, listener]);
     }
-    function includeGeneratingCodex(browserOrder, generatingIds) {
-      for (const id of generatingCodexOrders.keys()) if (!generatingIds.has(id)) generatingCodexOrders.delete(id);
-      for (const id of generatingIds) if (!generatingCodexOrders.has(id)) generatingCodexOrders.set(id, ++nextOrder);
-      return generatingCodexOrders.size ? new Map([...browserOrder, ...generatingCodexOrders]) : browserOrder;
+    function includeOpenedCodex(browserOrder, openedCodex) {
+      for (const id of codexOrders.keys()) if (!openedCodex.has(id)) codexOrders.delete(id);
+      const order = new Map(browserOrder);
+      for (const [id, opening] of openedCodex) {
+        // A close and reopen may arrive in one storage read.
+        if (codexOrders.get(id)?.opening !== opening) codexOrders.set(id, { opening, order: ++nextOrder });
+        order.set(id, codexOrders.get(id).order);
+      }
+      return order;
     }
-    return { refresh, includeGeneratingCodex, destroy() {
+    return { refresh, includeOpenedCodex, destroy() {
       closed = true; sequence++; clearTimeout(timer);
       for (const [event, listener] of subscriptions) event.removeListener?.(listener);
       tabOrders.clear();
-      generatingCodexOrders.clear();
+      codexOrders.clear();
     } };
   }
   function createCloser(browser) {

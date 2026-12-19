@@ -166,6 +166,7 @@
   let tabState = { openIds: new Set(), openOrder: new Map(), activeId: null };
   let tabTracker = null;
   let openOrder = tabState.openOrder;
+  let openedCodex = new Map(), codexOpenRead = 0;
   let ready = false;
   let renderedState = '';
   let blocked = false;
@@ -293,6 +294,7 @@
     receiverRecords = []; markerProjections = []; permissionViews = []; openedArchive = [];
     markerHistory.length = 0; lastMarkerRecords.clear();
     codexEpoch++; clearTimeout(codexExpiry); codexSnapshot = CodexStatus.emptySnapshot();
+    openedCodex = new Map();
     dotsSnapshot = { eligible: dotsSnapshot.eligible };
     beforeSettings = null;
     selectionLoaded = false; selected = 'all'; ready = false; blocked = false;
@@ -301,7 +303,7 @@
     $('search').value = '';
     $('bookmark-list').scrollTop = 0;
     renderLibraries(); render();
-    try { await loadLibrarySelection(); }
+    try { await Promise.all([loadLibrarySelection(),refreshOpenedCodex()]); }
     catch (error) { status(`筛选读取失败：${error.message}`, true); }
     if (libraries.revision === next.revision) {
       await refresh();
@@ -446,21 +448,35 @@
     } catch { if (ticket === currentSequence) currentId = null; }
     if (ticket === currentSequence) paintCurrentButton();
   }
+  async function refreshOpenedCodex() {
+    if (!CodexStatus || !chrome.storage.session) return;
+    const ticket = ++codexOpenRead, revision = libraries.revision;
+    const area = L.forArea(chrome.storage.session,libraries.activeId);
+    const values = await area.get(CodexStatus.OPEN_KEY);
+    if (ticket !== codexOpenRead || revision !== libraries.revision || codexClosed) return;
+    const next = CodexStatus.openedEntries(values[CodexStatus.OPEN_KEY]);
+    if (next.size === openedCodex.size && [...next].every(([id, opening]) => openedCodex.get(id) === opening)) return;
+    openedCodex = next;
+    paintTabStates();
+    sortTabStates();
+  }
+  async function setCodexOpen(id, opened) {
+    await call('codex-open-state',{id,opened});
+    await refreshOpenedCodex();
+  }
   function paintTabStates() {
     tutorial.beforeRender();
-    const generating = new Set(CodexStatus?.isFresh(codexSnapshot) ?
-      codexSnapshot.threads.filter(thread => thread.phase === 'generating').map(thread => `codex:${thread.threadId}`) : []);
-    openOrder = tabTracker?.includeGeneratingCodex(tabState.openOrder, generating) ?? tabState.openOrder;
+    openOrder = tabTracker?.includeOpenedCodex(tabState.openOrder, openedCodex) ?? tabState.openOrder;
     for (const row of $('bookmark-list').querySelectorAll('.bookmark')) {
       const bookmarkId = row.dataset.pageId || row.dataset.bookmarkId;
       if (!bookmarkId) continue;
       const id = globalThis.BookmarkNavigation.pageIdForBookmark(bookmarkId);
-      const nativeActive = CodexStatus?.isActive(codexSnapshot, id);
-      const active = (id === 'dots:home' ? dotsActive() : tabState.activeId === id) || nativeActive && !generating.has(id);
-      toggle(row, 'tab-open', tabState.openIds.has(id) || nativeActive || generating.has(id));
+      const active = id === 'dots:home' ? dotsActive() : tabState.activeId === id;
+      const opened = tabState.openIds.has(id) || openedCodex.has(id);
+      toggle(row, 'tab-open', opened);
       toggle(row, 'tab-active', active);
       const close = row.querySelector('.close-tab');
-      if (close) property(close, 'disabled', !tabState.openIds.has(id));
+      if (close) property(close, 'disabled', !opened);
       const link = row.querySelector('.bookmark-link');
       attribute(link, 'aria-current', active ? 'page' : null);
     }
@@ -528,7 +544,9 @@
         else await call('open-bookmark',{id:b.id,windowId:await panelContext.getWindowId()});
       } catch (error) { if (error.opened) status(); else status(`打开会话失败：${error.message}`, true); }
     });
-    // Codex keeps the same native protocol link in both views.
+    if (b.kind === 'codex' && live) link.addEventListener('click', () => {
+      void setCodexOpen(b.id,true).catch(error => status(`记录 Codex 打开状态失败：${error.message}`, true));
+    });
     const sourceIcon = element('span', 'source-icon'); sourceIcon.append(icon(b.kind === 'dots' ? 'dots' : b.kind === 'codex' ? 'code' : 'chat'));
     if (permission || reply) {
       const marker = element('span', `reply-marker${permission ? ' permission-marker' : ''}`, permission ? '?' : '!');
@@ -541,12 +559,15 @@
     link.append(sourceIcon, copy); return link;
   }
   function appendCloseButton(row, b, focusKey) {
-    if (b.kind !== 'chatgpt' && b.kind !== 'dots') return;
-    const close = iconButton('close', '关闭标签页', async () => {
+    const codex = b.kind === 'codex';
+    if (!codex && b.kind !== 'chatgpt' && b.kind !== 'dots') return;
+    const close = iconButton('close', codex ? '关闭工作台中的 Codex 会话' : '关闭标签页', async () => {
       close.disabled = true;
-      try { await closeChat(b.url); }
-      catch (error) { status(`关闭标签页失败：${error.message}`, true); }
-      finally { close.disabled = !tabState.openIds.has(globalThis.BookmarkNavigation.pageIdForBookmark(b.id)); }
+      try {
+        if (codex) await setCodexOpen(b.id,false);
+        else await closeChat(b.url);
+      } catch (error) { status(`关闭失败：${error.message}`, true); }
+      finally { close.disabled = codex ? !openedCodex.has(b.id) : !tabState.openIds.has(globalThis.BookmarkNavigation.pageIdForBookmark(b.id)); }
     });
     close.classList.add('close-tab'); close.dataset.focusKey = focusKey; row.append(close);
   }
@@ -1588,6 +1609,7 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes[L.KEY]) void adoptLibraries(changes[L.KEY].newValue);
       changes = L.changesFor(changes, libraries.activeId);
+      if (area === 'session' && changes[CodexStatus?.OPEN_KEY]) void refreshOpenedCodex().catch(() => {});
       if (area === 'session' && changes.sessionBookmarksReceivers || area==='local'&&changes.sessionBookmarksClosedWatch) void refreshReceivers();
       if (area === 'local' && changes.sessionBookmarks) void initialTabs.then(async () => { await refresh(); await refreshReceivers(); });
       if (area === 'local' && changes.sessionBookmarksRemoved) {
@@ -1620,7 +1642,7 @@
       try {
         await librariesReady;
         renderLibraries();
-        await loadLibrarySelection();
+        await Promise.all([loadLibrarySelection(),refreshOpenedCodex()]);
       } catch (error) { preferenceError = error; }
       // First paint of saved rows already has the initial tab order, avoiding a startup reshuffle.
       await initialTabs;
