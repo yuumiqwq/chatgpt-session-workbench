@@ -83,13 +83,15 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
       state=BookmarkModel.addBookmark(state,{url:'codex://threads/${id}',title:'Codex fixture',categoryId});
       state=BookmarkModel.addBookmark(state,{url:'https://chatgpt.com/c/${runId}',title:'ChatGPT fixture',categoryId});
       state=BookmarkModel.createProject(state,{id:'test-project',name:'项目内会话',sourceId:'codex:${id}',targetId:'chatgpt:${runId}'});
+      state=BookmarkModel.addBookmark(state,{url:'https://chatgpt.com/c/33333333-3333-3333-3333-333333333333',title:'Closed ChatGPT',categoryId});
+      state.bookmarks.find(b=>b.title==='Closed ChatGPT').lastConversationAt=Date.now();
       await chrome.storage.local.set({sessionBookmarks:state,sessionBookmarksOnboarding:{version:1,status:'existing',step:0,hint:'off'}});})()`);
     await worker(`chrome.tabs.create({url:'${origin}/panel.html',active:true})`);
     const target = await until(async () => (await send('Target.getTargets')).targetInfos.find(t => t.url === origin + '/panel.html'), Boolean, 'Codex panel');
     const session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
     await send('Runtime.enable', {}, session); const panel = runtime(session);
-    await worker(`chrome.tabs.create({url:'https://chatgpt.com/c/${runId}',active:false})`);
-    await until(() => panel(`document.querySelector('[data-bookmark-id="chatgpt:${runId}"]')?.classList.contains('tab-open')`), Boolean, 'opened ChatGPT outline');
+    const order = () => panel(`({projectFirst:document.querySelector('#bookmark-list').firstElementChild.dataset.projectId==='test-project',
+      firstMember:document.querySelector('.session-project .bookmark').dataset.bookmarkId})`);
     const view = () => panel(`(() => {
       const row=document.querySelector('[data-bookmark-id="codex:${id}"]');
       const other=document.querySelector('[data-bookmark-id="chatgpt:${runId}"] .reply-marker')?.textContent==='!';
@@ -103,11 +105,16 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
       timings.push({ label, elapsedMs: Date.now() - at });
     };
     await expect('!', 'resumed completed rollout renders red');
+    assert.equal((await order()).projectFirst,false);
     assert.equal(lastSnapshot.threads[0].phase, 'complete'); checks.push('new suffixed rollout overrides the old incomplete file and renders red/count 1 through the real host');
     turn = 'second'; revision++;
     await fs.appendFile(resumed, start(turn) + record('response_item', { type: 'message', role: 'user', content: ['PRIVATE'] }));
     await expect('', 'new user clears red and shows the open outline', true); checks.push('a generating thread clears red and uses the open outline');
     assert.equal((await view()).active, false);
+    assert.deepEqual(await order(),{projectFirst:true,firstMember:`codex:${id}`});
+    await worker(`chrome.tabs.create({url:'https://chatgpt.com/c/${runId}',active:false})`);
+    await until(() => panel(`document.querySelector('[data-bookmark-id="chatgpt:${runId}"]')?.classList.contains('tab-open')`), Boolean, 'opened ChatGPT outline');
+    assert.equal((await order()).firstMember,`codex:${id}`);
     for (const width of [260,320,380,520]) {
       await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false},session);
       const insets=await panel(`Array.from(document.querySelectorAll('.session-project > .bookmark.tab-open'), row => {
@@ -122,12 +129,15 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
     await fs.appendFile(resumed, record('response_item', { type: 'function_call', name: 'shell', arguments: 'PRIVATE' }));
     approvalIds = [1, 2]; revision++;
     await expect('?', 'pending approval shows green'); checks.push('current approval fixture reaches the real host and displays green');
+    assert.equal((await order()).firstMember,`chatgpt:${runId}`);
     approvalIds = [2]; revision++;
     const partialSequence = lastSnapshot.sequence;
     await until(() => lastSnapshot?.sequence, sequence => sequence > partialSequence + 1, 'subsequent poll');
     assert.equal((await view()).marker, '?');
     approvalIds = []; revision++;
     await expect('', 'all approvals resolved', true); checks.push('multiple approvals remain green until all resolve and generation resumes');
+    assert.equal((await order()).firstMember,`chatgpt:${runId}`);
+    checks.push('Codex moves its project into the open region, shares opening order with ChatGPT, and rejoins after previously open tabs');
     approvalIds = [1]; revision++;
     const before = lastSnapshot.sequence; await until(() => lastSnapshot?.sequence, sequence => sequence > before, 'stale request poll');
     assert.equal((await view()).marker, ''); checks.push('a resolved approval ID does not revive green');

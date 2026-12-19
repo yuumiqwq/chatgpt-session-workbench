@@ -16,7 +16,6 @@
   // A project supplies all member IDs, including members hidden by the title filter.
   function sortByOpen(items, openOrder) {
     const rank = item => item.bookmarkIds.reduce((first, id) => {
-      if (!id.startsWith('chatgpt:') && !id.startsWith('dots:')) return first;
       const pageId = pageIdForBookmark(id);
       return openOrder.has(pageId) ? Math.min(first, openOrder.get(pageId)) : first;
     }, Infinity);
@@ -81,6 +80,7 @@
     let firstSnapshot = true;
     let nextOrder = 0;
     const tabOrders = new Map();
+    const generatingCodexOrders = new Map();
     const subscriptions = [];
     let lastSnapshot = null;
     function observe(tab, initialOrder) {
@@ -147,10 +147,16 @@
       if (!event?.addListener) continue;
       event.addListener(listener); subscriptions.push([event, listener]);
     }
-    return { refresh, destroy() {
+    function includeGeneratingCodex(browserOrder, generatingIds) {
+      for (const id of generatingCodexOrders.keys()) if (!generatingIds.has(id)) generatingCodexOrders.delete(id);
+      for (const id of generatingIds) if (!generatingCodexOrders.has(id)) generatingCodexOrders.set(id, ++nextOrder);
+      return generatingCodexOrders.size ? new Map([...browserOrder, ...generatingCodexOrders]) : browserOrder;
+    }
+    return { refresh, includeGeneratingCodex, destroy() {
       closed = true; sequence++; clearTimeout(timer);
       for (const [event, listener] of subscriptions) event.removeListener?.(listener);
       tabOrders.clear();
+      generatingCodexOrders.clear();
     } };
   }
   function createCloser(browser) {

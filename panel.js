@@ -164,6 +164,8 @@
   let capturing = false;
   let preferences = null;
   let tabState = { openIds: new Set(), openOrder: new Map(), activeId: null };
+  let tabTracker = null;
+  let openOrder = tabState.openOrder;
   let ready = false;
   let renderedState = '';
   let blocked = false;
@@ -448,12 +450,13 @@
     tutorial.beforeRender();
     const generating = new Set(CodexStatus?.isFresh(codexSnapshot) ?
       codexSnapshot.threads.filter(thread => thread.phase === 'generating').map(thread => `codex:${thread.threadId}`) : []);
+    openOrder = tabTracker?.includeGeneratingCodex(tabState.openOrder, generating) ?? tabState.openOrder;
     for (const row of $('bookmark-list').querySelectorAll('.bookmark')) {
       const bookmarkId = row.dataset.pageId || row.dataset.bookmarkId;
       if (!bookmarkId) continue;
       const id = globalThis.BookmarkNavigation.pageIdForBookmark(bookmarkId);
       const nativeActive = CodexStatus?.isActive(codexSnapshot, id);
-      const active = (id === 'dots:home' ? dotsActive() : tabState.activeId === id) || nativeActive;
+      const active = (id === 'dots:home' ? dotsActive() : tabState.activeId === id) || nativeActive && !generating.has(id);
       toggle(row, 'tab-open', tabState.openIds.has(id) || nativeActive || generating.has(id));
       toggle(row, 'tab-active', active);
       const close = row.querySelector('.close-tab');
@@ -471,7 +474,7 @@
     const scrollTop = list.scrollTop;
     function move(parent, items, first = parent.firstElementChild) {
       let next = first;
-      for (const { node } of globalThis.BookmarkNavigation.sortByOpen(items, tabState.openOrder)) {
+      for (const { node } of globalThis.BookmarkNavigation.sortByOpen(items, openOrder)) {
         if (node !== next) {
           // moveBefore preserves focus and element state; older Edge uses the same nodes with focus restored below.
           if (parent.moveBefore) parent.moveBefore(node, next);
@@ -1574,7 +1577,7 @@
     void panelContext.getWindowId().then(id => { panelWindowId = id; paintDots(); paintTabStates(); tutorial.position(); }).catch(() => {});
     let resolveInitialTabs;
     const initialTabs = new Promise(resolve => { resolveInitialTabs = resolve; });
-    const tracker = globalThis.BookmarkNavigation.createTabTracker(chrome, snapshot => {
+    tabTracker = globalThis.BookmarkNavigation.createTabTracker(chrome, snapshot => {
       const before = markerKey();
       tabState = snapshot; paintTabStates(); paintDots(); sortTabStates(); void refreshCurrentButton();
       if (before !== markerKey()) paintReceiverStates();
@@ -1607,8 +1610,8 @@
         return;
       }
     });
-    void tracker.refresh();
-    window.addEventListener('pagehide', () => { codexClosed = true; clearTimeout(receiverTimer); clearTimeout(codexTimer); clearTimeout(codexExpiry); tracker.destroy(); panelContext.destroy(); tutorial.destroy(); dotsGuide.destroy(); clearTimeout(statisticsTimer); }, { once: true });
+    void tabTracker.refresh();
+    window.addEventListener('pagehide', () => { codexClosed = true; clearTimeout(receiverTimer); clearTimeout(codexTimer); clearTimeout(codexExpiry); tabTracker.destroy(); panelContext.destroy(); tutorial.destroy(); dotsGuide.destroy(); clearTimeout(statisticsTimer); }, { once: true });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) { if (ready) void refresh(true); void refreshReceivers(); }
     });

@@ -74,7 +74,12 @@ test('capability contract: active selection and approval lifecycle render in bot
     assert.equal(marker(c.panels[0]), '?');
   }
   c.set({ phase: 'complete', author: 'assistant' }); await c.tick(); assert.equal(marker(c.panels[0]), '!');
-  c.set({ phase: 'generating', author: 'user' }); await c.tick(); assert.equal(marker(c.panels[0]), '');
+  c.set({ phase: 'generating', author: 'user', active: id }); await c.tick();
+  for (const panel of c.panels) {
+    assert.equal(marker(panel), '');
+    assert.equal(row(panel).classList.contains('tab-open'),true);
+    assert.equal(row(panel).classList.contains('tab-active'),false);
+  }
   assert.ok(c.f.values.sessionBookmarks.bookmarks.every(b => b.kind !== 'codex' || !b.replyState), 'native state is transient');
   c.port().onDisconnect.emit();
 });

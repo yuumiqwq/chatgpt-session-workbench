@@ -17,11 +17,35 @@ test('opened groups use tab opening order, independent of base order and chat ac
   assert.equal(sorted[0], items[4]);
 });
 
-test('projects remain whole, use any member including hidden matches, and Codex stays unopened', () => {
+test('projects remain whole and use any open member, including hidden matches', () => {
   const items = [make(0,['codex:0']), make(1,[chat(1)]), make(2,[chat(2),chat(3)]), make(4,[chat(4),chat(5)])];
-  assert.deepEqual(sortByOpen(items, new Map([['codex:0',0],[chat(3),2],[chat(5),1]])).map(i=>i.baseIndex), [4,2,0,1]);
+  assert.deepEqual(sortByOpen(items, new Map([['codex:0',0],[chat(3),2],[chat(5),1]])).map(i=>i.baseIndex), [0,4,2,1]);
   assert.deepEqual(items[2].bookmarkIds, [chat(2),chat(3)]);
   assert.deepEqual(sortByOpen(items.slice(0,3),new Map([[chat(3),1]])).map(i=>i.baseIndex),[2,0,1]);
+});
+
+test('a generating Codex thread shares tab opening order and rejoins at the end when it starts again', async () => {
+  const id = n => `chatgpt:${String(n).padStart(8,'0')}-abcd-4000-8000-123456789abc`;
+  const makeTab = n => ({id:n,url:'https://chatgpt.com/c/'+id(n).slice(8)});
+  const codex = 'codex:00000003-abcd-4000-8000-123456789abc', generating = new Set([codex]);
+  const created = event(), tabs = [makeTab(1)];
+  let snapshot;
+  const tracker = createTabTracker({tabs:{query:async()=>tabs,onCreated:created}},value=>snapshot=value);
+  const items = [make(0,[id(2)]),make(1,[codex]),make(2,[id(1)])];
+  const positions = ids => sortByOpen(items,tracker.includeGeneratingCodex(snapshot.openOrder,ids)).map(item=>item.baseIndex);
+  try {
+    await tracker.refresh();
+    assert.deepEqual(positions(generating),[2,1,0]);
+    tabs.push(makeTab(2));
+    await created.emit(tabs.at(-1));
+    await tracker.refresh();
+    assert.deepEqual(positions(generating),[2,1,0]);
+    assert.deepEqual([...snapshot.openIds],[id(1),id(2)]);
+    assert.deepEqual(positions(new Set()),[2,0,1]);
+    assert.deepEqual(positions(generating),[2,0,1]);
+    await tracker.refresh();
+    assert.deepEqual(positions(generating),[2,0,1]);
+  } finally { tracker.destroy(); }
 });
 
 test('equal base positions are stable and empty inputs are supported', () => {
