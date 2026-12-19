@@ -305,6 +305,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           return frame.result;
         };
         const boundActivity=boundWork?executionBasis.activity:null;
+        const reloadedTurn=boundWork && BookmarkWorkExecution.reloadedBoundTurn(executionBasis.current,boundActivity,sender.tab.id,message.documentId);
         let terminalView=null,permissionSnapshot=null;
         let replacementSuccessor=false, replacementUserCompletion=false, replacementSupplemental=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
         if (replacement) {
@@ -332,14 +333,16 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           const source=boundActivity?.source,marker=executionBasis.current?.marker;
           if (!executionBasis.bookmarked || !message.documentId || !source || boundActivity.phase!=='unresolved' || !boundActivity.messageId ||
               !BookmarkModel.sameActivity(boundActivity,p.basis) || executionBasis.revision!==p.baseReplyRevision ||
-              source.tabId!==sender.tab.id || source.browserDocumentId!==sender.documentId || source.documentId!==message.documentId ||
-              source.routeEpoch!==message.routeEpoch || marker?.documentId!==message.documentId || marker.routeEpoch!==message.routeEpoch ||
-              !Number.isSafeInteger(p.sequence) || p.sequence<=source.sequence) return {accepted:false,reason:'activity-stale-source'};
+              source.tabId!==sender.tab.id || !Number.isSafeInteger(p.sequence) || p.sequence<1 ||
+              (reloadedTurn ? source.browserDocumentId===sender.documentId || message.routeEpoch!==1 :
+                source.browserDocumentId!==sender.documentId || source.documentId!==message.documentId ||
+                source.routeEpoch!==message.routeEpoch || marker?.documentId!==message.documentId ||
+                marker.routeEpoch!==message.routeEpoch || p.sequence<=source.sequence)) return {accepted:false,reason:'activity-stale-source'};
         }
         let executionPair=null,executionFloor=0,executionAssociation=null;
         let authorized = false;
         let activityCurrentGuard = false;
-        let requireSoleChat = replacement;
+        let requireSoleChat = replacement || Boolean(reloadedTurn);
         let departedActivity = null;
         let activitySuccessor = null;
         const activitySourceDeparted = async activity => {
@@ -370,7 +373,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             const receipt = await Promise.race([chrome.tabs.sendMessage(sender.tab.id,
               { channel: 'session-bookmarks-refresh', action: 'health', requestId,viewEpoch:permissionViewEpoch,verifyActivity:message.action==='activity-observe',
                 verifyExecution:message.action==='work-execution-check'||Boolean(p.workExecution)||replacementSupplemental,
-                ...(boundWork?{verifyBoundWork:true}:{}),
+                ...(boundWork?{verifyBoundWork:reloadedTurn?'reloaded':true}:{}),
                 ...(replacement?{verifyReplacement:recoveryInSameDocument?'same-document':recoveryFromDepartedTab?'departed':true}:{}),
                 ...(message.action==='reply-observe' && p.activitySuccessor?{verifySuccessor:p.activitySuccessor}:{}) }),
               new Promise((_, reject) => { deadline = setTimeout(() => reject(Error('reply-source-timeout')), 6000); })]);
@@ -429,11 +432,18 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
               const gap=receipt.boundWorkGap;
               if (!gap || gap.instance!==boundActivity.instance || gap.messageId!==boundActivity.messageId ||
                   gap.runningSince!==p.runningSince || gap.domRevision!==p.domRevision || receipt.storedRevision!==executionBasis.revision) throw Error('reply-route-changed');
-              const result=await executionSnapshot(true,gap.earlierTurns);
-              const snapshot=gap.earlierTurns?result:{view:result};
+              const earlierTurns = reloadedTurn ? [] : gap.earlierTurns;
+              const result=await executionSnapshot(true,earlierTurns);
+              const snapshot=earlierTurns?result:{view:result};
               if (!snapshot?.view && !snapshot?.rendered) throw Error('no-fresh-history');
-              const proof=BookmarkWorkExecution.boundCompletion(snapshot,link.id,executionBasis.current,boundActivity,gap.runningSince,Date.now(),gap.earlierTurns);
-              if (!proof || terminalView && (terminalView.answer!==proof.answer || terminalView.exchange!==proof.exchange)) throw Error('history-mismatch');
+              const history=executionBasis.current;
+              if (reloadedTurn && (!Number.isFinite(receipt.documentStartedAt) || receipt.documentStartedAt<history.observedAt ||
+                  gap.reason!=='reloaded-document')) throw Error('reply-route-changed');
+              const proof=reloadedTurn ?
+                BookmarkWorkExecution.reloadedBoundCompletion(snapshot,link.id,reloadedTurn,history,Math.floor(receipt.documentStartedAt),Date.now()) :
+                BookmarkWorkExecution.boundCompletion(snapshot,link.id,history,boundActivity,gap.runningSince,Date.now(),gap.earlierTurns);
+              if (!proof || terminalView && (terminalView.answer!==proof.answer || terminalView.exchange!==proof.exchange ||
+                  reloadedTurn && terminalView.sequence!==proof.sequence)) throw Error('history-mismatch');
               terminalView=proof;
             }
             if(message.action==='work-execution-check'||p.workExecution){
@@ -499,7 +509,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
           if (departedActivity && !await activitySourceDeparted(departedActivity)) throw Error('activity-source-returned');
           await verifyDocument();
           await closedWatch.authorizeObservation(tab.id, link.id, commit);
-          if (replacement && !await soleOpenChat(tab.id,link.id,closedActivity)) throw Error('reply-route-changed');
+          if ((replacement || reloadedTurn) && !await soleOpenChat(tab.id,link.id,closedActivity)) throw Error('reply-route-changed');
           if ((replySourceEpochs.get(sender.tab.id) || 0) !== sourceEpoch) throw Error('reply-route-changed');
           authorized = true;
         };
@@ -523,9 +533,14 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         }
         if (boundWork) {
           const {instance,messageId,source}=boundActivity;
+          const proof={adapter:'composer-form-v1',route:link.id,currentControl:false};
+          const completionSource=reloadedTurn ?
+            {tabId:sender.tab.id,browserDocumentId:sender.documentId,documentId:message.documentId,routeEpoch:message.routeEpoch,sequence:p.sequence} :
+            {...source,sequence:p.sequence};
+          if (reloadedTurn) Object.assign(proof,{reacquire:true,currentHead:messageId,complete:true,output:true,active:false});
           const result=await openedArchive.dispatch('activity-observe',{id:link.id,sourceTabId:sender.tab.id,kind:'activity',
             instance,messageId,phase:'complete',basis:boundActivity,baseRevision:boundActivity.revision,baseReplyRevision:executionBasis.revision,
-            source:{...source,sequence:p.sequence},proof:{adapter:'composer-form-v1',route:link.id,currentControl:false},
+            source:completionSource,proof,
             completion:{instance,messageId,output:true}},undefined,authorizeReply);
           await closedWatch.observed(sender.tab.id,link.id,result);
           return {...result,completionSource:terminalView.source};

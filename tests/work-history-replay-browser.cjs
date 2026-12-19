@@ -16,7 +16,7 @@ function markup(key, state, indexed = false) {
 }
 const historyHTML = oldTurns.map(id=>markup(id,'complete')).join('');
 function serve(req,res) {
-  const number = [60,61,62,63].find(n=>req.url.includes(uuid(n)));
+  const number = [60,61,62,63,64].find(n=>req.url.includes(uuid(n)));
   if (!number) return false;
   const route = uuid(number);
   if (req.url.startsWith('/backend-api/conversations/')) {
@@ -150,6 +150,37 @@ async function run({send,runtime,until,worker,target,origin,output,version,exten
       await until(marker,m=>m?.text==='?'&&m.color==='rgb(39, 128, 69)','next permission is green');
     }
     await worker('chrome.tabs.remove('+tab.id+')');
+  }
+  if (!baseline && !upgradeTo) {
+    const url='https://chatgpt.com/c/'+uuid(64), oldReply='work-'+oldTurns[1]+'-assistant', oldUser='work-'+oldTurns[1]+'-user';
+    const tab=await worker('chrome.tabs.create({url:"about:blank",active:true})');
+    const state=M.addBookmark(M.emptyState(),{url,title:'Reloaded Work conversation'});
+    const saved={author:'assistant',phase:'generating',messageId:assistant,userMessageId:user,revision:24,
+      observedAt:Date.now()-5000,retiredMessageIds:[oldReply,oldUser],
+      marker:{schema:1,generation:24,approval:0,documentId:'previous-document',routeEpoch:1,sequence:7}};
+    const activity={schema:1,phase:'unresolved',instance:'previous-run',messageId:assistant,revision:3,generation:1,
+      approval:0,baseReplyRevision:saved.revision,source:{tabId:tab.id,browserDocumentId:'previous-browser',
+        documentId:'previous-document',routeEpoch:1,sequence:7}};
+    Object.assign(state.bookmarks[0],{replyState:saved,activity});
+    await worker('chrome.storage.local.set({sessionBookmarks:'+JSON.stringify(state)+'})');
+    await worker('chrome.tabs.update('+tab.id+',{url:'+JSON.stringify(url)+'})');
+    const page=await attach(url);
+    const diag=()=>worker('chrome.tabs.sendMessage('+tab.id+',{channel:"session-bookmarks-diagnostics",action:"read"})').catch(()=>null);
+    const marker=()=>panel('(()=>{const m=document.querySelector("[data-bookmark-id] .reply-marker");return m&&{text:m.textContent,color:getComputedStyle(m).color};})()');
+    await until(diag,d=>d?.collection.boundWorkCheck?.status==='no-fresh-history','reloaded viewport still lacks the original reply');
+    assert.equal(await marker(),null);
+    const before=await page('({started:performance.timeOrigin,top:document.querySelector("#viewport").scrollTop,turns:rail.children.length})');
+    terminal=true;
+    await page('readHistory()');
+    await until(diag,d=>d?.collection.boundWorkCheck?.status==='confirmed','fresh history confirms the original execution');
+    await until(marker,m=>m?.text==='!'&&m.color==='rgb(201, 44, 44)','reloaded Work reply shows a red marker');
+    const stored=await worker("repository.dispatch('load').then(s=>s.state.bookmarks[0])");
+    assert.equal(stored.activity.messageId,assistant);
+    assert.equal(stored.activity.instance,activity.instance);
+    assert.deepEqual(await page('({started:performance.timeOrigin,top:document.querySelector("#viewport").scrollTop,turns:rail.children.length})'),before);
+    assert.equal(before.turns,oldTurns.length);
+    await worker('chrome.tabs.remove('+tab.id+')');
+    cases.push({reloaded:true,source:'history',originalReplyStillUnmounted:true,red:true});
   }
   const report={passed:true,browser:version.product,installed,baseline,cases};
   await fs.writeFile(path.join(output,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));return report;

@@ -71,7 +71,7 @@
     if (message.action.startsWith('selection-')||message.action.startsWith('refresh-')||message.action.startsWith('reconcile-source-')) {
       respond(selectCurrent(message)); return false;
     }
-    if(message.action==='health'){refreshPermissionView(message.viewEpoch);respond({version:VERSION,url,requestId:message.requestId,...readHealth(message.verifyActivity===true,message.verifySuccessor,message.verifyExecution===true,message.verifyBoundWork===true,message.verifyReplacement)});return false;}
+    if(message.action==='health'){refreshPermissionView(message.viewEpoch);respond({version:VERSION,url,requestId:message.requestId,...readHealth(message.verifyActivity===true,message.verifySuccessor,message.verifyExecution===true,message.verifyBoundWork,message.verifyReplacement)});return false;}
     if (message.action === 'version') {
       let safe = false;
       try { safe = safeToReload(); } catch { /* An unreadable document is not safe to reload. */ }
@@ -536,7 +536,19 @@
           executionProof={proof:result.proof,revision};attempt=null;lastSignature='';validatedSignature='';void check();
         }).catch(()=>{}).finally(()=>{executionRequest=null;});
     }
-    function boundWorkGap(entries) {
+    function reloadedWorkHead(entries) {
+      const head = liveReplacementHead(entries,true);
+      return head && (head.messageId === storedReply?.messageId || storedReply?.retiredMessageIds?.includes(head.messageId) ||
+        storedReply?.retiredMessageIds?.includes(head.userMessageId)) ? head : null;
+    }
+    function boundWorkGap(entries, reloaded = false) {
+      if (reloaded) {
+        const turn = globalThis.BookmarkWorkExecution?.reloadedBoundTurn(storedReply,storedActivity,collectorTabId,documentId);
+        if (!turn || !checked || !enabled || documentStartedAt < storedReply.observedAt) return null;
+        const head = reloadedWorkHead(entries);
+        if (!head) return null;
+        return {reason:'reloaded-document',instance:storedActivity.instance,messageId:storedActivity.messageId,domRevision:head.domRevision};
+      }
       if (suspended || !checked || !enabled || pendingSend || !activityBinding?.runningSince ||
           !activityBinding.messageId || storedReply?.phase!=='generating' || !storedReply.userMessageId) return null;
       const control=D.composerActivity(document,entries);
@@ -561,13 +573,14 @@
           }
         }).catch(()=>{}).finally(()=>{binding.quietWake=false;});
     }
-    async function checkMissingWorkTail(mounted) {
-      if (checking || activitySending || storedActivity?.phase!=='unresolved' || !BookmarkModel.sameActivity(activityWitness,storedActivity)) return;
-      const gap=boundWorkGap(mounted);
+    async function checkMissingWorkTail(mounted, reloaded = false) {
+      if (checking || sending || activitySending || storedActivity?.phase!=='unresolved' ||
+          !reloaded && !BookmarkModel.sameActivity(activityWitness,storedActivity)) return;
+      const gap=boundWorkGap(mounted,reloaded);
       if (!gap || gap.instance!==storedActivity.instance || gap.messageId!==storedActivity.messageId) return;
       // Work's virtualizer can miss a hidden viewport notification. Only replay
       // its actual bottom position once for this run; preserve the reading position.
-      if (document.hidden && gap.reason!=='reply-render-failed' && activityBinding.viewportNotified!==gap.runningSince) {
+      if (!reloaded && document.hidden && gap.reason!=='reply-render-failed' && activityBinding.viewportNotified!==gap.runningSince) {
         const scroll=D.recoveryScrollTarget(document,route);
         if (scroll?.clientHeight>0 && scroll.scrollHeight>=scroll.clientHeight && Math.abs(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop)<=2) {
           activityBinding.viewportNotified=gap.runningSince;
@@ -580,7 +593,8 @@
         if (gap.reason!=='known-user-replay' || gap.domRevision===lastBoundCheck.domRevision) return;
         if (Date.now()-lastBoundCheck.at<500) {schedule();return;}
       }
-      const ticket=epoch,binding=activityBinding, record={key,reason:gap.reason,domRevision:gap.domRevision,at:Date.now(),status:'checking',viewportNotified:binding.viewportNotified===gap.runningSince};
+      const ticket=epoch,binding=activityBinding, record={key,reason:gap.reason,domRevision:gap.domRevision,at:Date.now(),status:'checking',
+        viewportNotified:!reloaded && binding.viewportNotified===gap.runningSince};
       lastBoundCheck=record;activitySending=true;
       try {
         const result=await requestReply({channel:'session-bookmarks-reply',action:'work-bound-complete',id:route,documentId,routeEpoch:healthEpoch,
@@ -589,6 +603,10 @@
         record.status=result?.accepted?'confirmed':result?.reason||'unavailable';
         if (result?.accepted && adoptActivity(result.activity,true)) {
           record.source=result.completionSource;
+          if (reloaded) {
+            record.activity=result.activity;
+            record.historyWake=historyWake;
+          }
           activityWitness=result.activity;
           diagnose('completed',record.source==='rendered-turn'?'work-rendered-complete':'work-history-complete',{phase:'complete'},result.revision);
         }
@@ -685,12 +703,24 @@
     function validActivityRead() {
       return activityRead && !checking && !sending && !activitySending && !suspended && checked && enabled &&
         activityRead.routeEpoch===healthEpoch && activityRead.domRevision===activityDOMRevision &&
-        activityRead.storedRevision===storedRevision && BookmarkModel.sameActivity(activityRead.activity,storedActivity);
+        activityRead.storedRevision===storedRevision && BookmarkModel.sameActivity(activityRead.activity,storedActivity) &&
+        (activityRead.historyWake==null || activityRead.historyWake===historyWake);
     }
     function confirmActivityRead(entries,domRevision) {
       const proof=currentActivityProof, saved=storedActivity;
       activityRead=null;
       if(domRevision!==activityDOMRevision || !saved || !proof || proof.route!==route || suspended){activityReadMachine.reset();return;}
+      const recovered=lastBoundCheck;
+      if (recovered?.activity && recovered.historyWake===historyWake && BookmarkModel.sameActivity(saved,recovered.activity) &&
+          !proof.active && !proof.currentControl && reloadedWorkHead(entries)) {
+        activityRead={activity:saved,storedRevision,routeEpoch:healthEpoch,domRevision,at:Date.now(),historyWake};
+        if (!recovered.notified) {
+          recovered.notified=true;
+          void chrome.runtime.sendMessage({channel:'session-bookmarks-receiver',action:'changed',id:route,documentId,routeEpoch:healthEpoch})
+            .catch(()=>{recovered.notified=false;});
+        }
+        return;
+      }
       const exact=proof.head===saved.messageId;
       const exactPermission=proof.head===(saved.permissionMessageId||saved.messageId);
       const completed=exact && proof.complete===true && proof.output===true && !proof.active && !proof.currentControl;
@@ -715,7 +745,7 @@
       pending:checking||sending||activitySending, storedRevision, candidate: latestCandidate, snapshotReason,
       activity:storedActivity, activityProof:verifyActivity?liveActivityProof():currentActivityProof,activityDecision,
       ...(verifyExecution?{executionPair:!suspended&&!pendingSend?D.executionPair(document):null}:{}),
-      ...(verifyBoundWork?{boundWorkGap:boundWorkGap(D.messages(document))}:{}),
+      ...(verifyBoundWork?{boundWorkGap:boundWorkGap(D.messages(document),verifyBoundWork==='reloaded')}:{}),
       ...(verifyReplacement?{replacementHead:liveReplacementHead(undefined,verifyReplacement)}:{}),
       ...(verifySuccessor?{successorProof:liveSuccessorProof(verifySuccessor.predecessorId)}:{}),
       activityBinding:activityBinding?{instance:activityBinding.instance,messageId:activityBinding.messageId}:null,
@@ -1353,7 +1383,10 @@
       // A fresh document cannot own the previous collector's unbound run. Once
       // the ordinary observation is rejected, verify this user's terminal
       // answer against fresh history instead of waiting for a bookmark click.
-      if (attempt.blocked && ['activity-instance-required','retired-identity'].includes(attempt.reason)) recoverWorkHead(observed,entries,true);
+      if (attempt.blocked && ['activity-instance-required','retired-identity'].includes(attempt.reason)) {
+        if (observed.author==='assistant' && observed.phase==='complete') void checkMissingWorkTail(mounted,true);
+        recoverWorkHead(observed,entries,true);
+      }
       if(successor && attempt.successorRetryAt){
         if(now<attempt.successorRetryAt)return;
         Object.assign(attempt,{tries:0,revision:null,transportRevision:null,blocked:false,sequence:null,observedAt:now,successorRetryAt:null});

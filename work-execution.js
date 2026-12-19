@@ -145,6 +145,26 @@
     return {answer:rendered.answer,completedAt:rendered.completedAt,exchange:rendered.exchange,source:'rendered-turn'};
   }
   function boundAnswer(view,...args) { return boundCompletion({view},...args)?.answer || null; }
-  const api={SHAPE,snapshot,normalize,matches,completion,permission,confirmsSavedHead,boundAnswer,boundCompletion,terminalTurn};
+  function reloadedBoundTurn(history, activity, tabId, documentId) {
+    const turn = uuid(/^work-(.+)-user$/.exec(history?.userMessageId || '')?.[1]);
+    if (!turn || history.author !== 'assistant' || history.phase !== 'generating' ||
+        history.messageId !== `work-${turn}-assistant` || activity?.phase !== 'unresolved' ||
+        activity.permissionToken || activity.messageId !== history.messageId || activity.baseReplyRevision !== history.revision ||
+        activity.source?.tabId !== tabId || !documentId || activity.source.documentId === documentId ||
+        history.retiredMessageIds?.some(id => [turn, history.messageId, history.userMessageId].includes(id))) return null;
+    return turn;
+  }
+  function reloadedBoundCompletion(snapshot, route, turn, history, floor, now) {
+    const {view, rendered} = snapshot;
+    if (rendered?.state === 'busy' || view?.route !== route ||
+        !Number.isSafeInteger(view.sequence) || view.sequence < 1 ||
+        !Number.isSafeInteger(view.requestedAt) || view.requestedAt < floor || view.requestedAt > now) return null;
+    const answer = terminalTurn(view, turn);
+    if (!answer || history.retiredMessageIds?.includes(answer) ||
+        rendered?.state === 'complete' && (rendered.answer !== answer || rendered.exchange !== view.messages.at(-1).exchange)) return null;
+    return {answer, sequence:view.sequence, source:'history'};
+  }
+  const api={SHAPE,snapshot,normalize,matches,completion,permission,confirmsSavedHead,boundAnswer,boundCompletion,terminalTurn,
+    reloadedBoundTurn,reloadedBoundCompletion};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BookmarkWorkExecution=api;
 })(globalThis);
