@@ -41,15 +41,22 @@ module.exports = async ({ command, evaluate, waitFor, shot, viewport, layout, cl
         title:getComputedStyle(n.querySelector('.bookmark-title')).fontSize,line:getComputedStyle(n.querySelector('.bookmark-title')).lineHeight,
         meta:getComputedStyle(n.querySelector('.bookmark-meta')).marginTop,
         horizontal:getComputedStyle(n.querySelector('.bookmark-link')).paddingLeft,
-        grouped:!!n.closest('.session-project'),
+        projectInsets:n.closest('.session-project') ? (() => {
+          const row=n.getBoundingClientRect(), project=n.closest('.session-project').getBoundingClientRect();
+          return [row.left-project.left,project.right-row.right];
+        })() : null,
         buttons:[...n.querySelectorAll('.icon-button')].map(b=>({width:b.getBoundingClientRect().width,height:b.getBoundingClientRect().height})),
         pointer:getComputedStyle(n.querySelector('.bookmark-link')).cursor
       }))`);
       for(const s of styles) {
-        assert.equal(s.transform, s.open ? 'matrix(1, 0, 0, 1, -3, 0)' : 'none');
+        assert.equal(s.transform, s.open && !s.projectInsets ? 'matrix(1, 0, 0, 1, -3, 0)' : 'none');
+        if(s.open && s.projectInsets) {
+          const [left,right]=s.projectInsets;
+          assert.ok(left>0 && Math.abs(left-right)<0.25, `project outline insets: ${left}, ${right}`);
+        }
         if(s.active) assert.equal(s.background,'rgb(255, 247, 138)');
         assert.equal(s.title,'15px'); assert.equal(s.line,'21.75px'); assert.equal(s.meta,'1px');
-        assert.equal(s.horizontal,s.grouped?'6px':'10px'); assert.equal(s.pointer,'pointer');
+        assert.equal(s.horizontal,s.projectInsets?'6px':'10px'); assert.equal(s.pointer,'pointer');
         assert.ok(s.buttons.every(b=>b.width===42 && b.height>=44));
       }
       await shot(`feedback-${width}-window-${focused}.png`);

@@ -81,23 +81,44 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
       deliver(snapshot){messages.forEach(fn=>fn(snapshot))},disconnect(){if(!this.closed){this.closed=true;disconnects.forEach(fn=>fn())}},postMessage(request){nativeBridgeStats.requests++;pending.set(request.requestId,this);workbenchNativeFixture(JSON.stringify(request))}};ports.push(port);return port};
       let state=BookmarkModel.createCategory(BookmarkModel.emptyState(),{name:'Codex test',id:'codex-test'});const categoryId=state.categories[0].id;
       state=BookmarkModel.addBookmark(state,{url:'codex://threads/${id}',title:'Codex fixture',categoryId});
+      state=BookmarkModel.addBookmark(state,{url:'https://chatgpt.com/c/${runId}',title:'ChatGPT fixture',categoryId});
+      state=BookmarkModel.createProject(state,{id:'test-project',name:'项目内会话',sourceId:'codex:${id}',targetId:'chatgpt:${runId}'});
       await chrome.storage.local.set({sessionBookmarks:state,sessionBookmarksOnboarding:{version:1,status:'existing',step:0,hint:'off'}});})()`);
     await worker(`chrome.tabs.create({url:'${origin}/panel.html',active:true})`);
     const target = await until(async () => (await send('Target.getTargets')).targetInfos.find(t => t.url === origin + '/panel.html'), Boolean, 'Codex panel');
     const session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
     await send('Runtime.enable', {}, session); const panel = runtime(session);
-    const view = () => panel(`(()=>{const row=document.querySelector('[data-bookmark-id="codex:${id}"]');return {marker:row?.querySelector('.reply-marker')?.textContent||'',count:document.querySelector('.reply-count')?.textContent||''}})()`);
-    const expect = async (marker, label) => {
-      const at = Date.now(), value = await until(view, value => value.marker === marker, label);
+    await worker(`chrome.tabs.create({url:'https://chatgpt.com/c/${runId}',active:false})`);
+    await until(() => panel(`document.querySelector('[data-bookmark-id="chatgpt:${runId}"]')?.classList.contains('tab-open')`), Boolean, 'opened ChatGPT outline');
+    const view = () => panel(`(() => {
+      const row=document.querySelector('[data-bookmark-id="codex:${id}"]');
+      const other=document.querySelector('[data-bookmark-id="chatgpt:${runId}"] .reply-marker')?.textContent==='!';
+      return {marker:row?.querySelector('.reply-marker')?.textContent||'',
+        count:Number(document.querySelector('.reply-count')?.textContent)-Number(other)||0,
+        outlined:row?.classList.contains('tab-open'),active:row?.classList.contains('tab-active')};
+    })()`);
+    const expect = async (marker, label, outlined = false) => {
+      const at = Date.now();
+      await until(view, value => value.marker === marker && value.outlined === outlined && value.count === Number(marker==='!'), label);
       timings.push({ label, elapsedMs: Date.now() - at });
-      if (marker === '!') assert.equal(value.count, '1');
-      else assert.notEqual(value.count, '1');
     };
     await expect('!', 'resumed completed rollout renders red');
     assert.equal(lastSnapshot.threads[0].phase, 'complete'); checks.push('new suffixed rollout overrides the old incomplete file and renders red/count 1 through the real host');
     turn = 'second'; revision++;
     await fs.appendFile(resumed, start(turn) + record('response_item', { type: 'message', role: 'user', content: ['PRIVATE'] }));
-    await expect('', 'new user clears red'); checks.push('new user clears red and category count without refreshing the panel');
+    await expect('', 'new user clears red and shows the open outline', true); checks.push('a generating thread clears red and uses the open outline');
+    assert.equal((await view()).active, false);
+    for (const width of [260,320,380,520]) {
+      await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false},session);
+      const insets=await panel(`Array.from(document.querySelectorAll('.session-project > .bookmark.tab-open'), row => {
+        const project=row.closest('.session-project').getBoundingClientRect();
+        const bounds=row.getBoundingClientRect();
+        return [bounds.left-project.left,project.right-bounds.right];
+      })`);
+      assert.equal(insets.length,2);
+      for (const [left,right] of insets) assert.ok(left>0 && Math.abs(left-right)<0.25, `${width}px project insets: ${left}, ${right}`);
+    }
+    checks.push('opened ChatGPT and generating Codex outlines have symmetric project insets from 260 to 520 px');
     await fs.appendFile(resumed, record('response_item', { type: 'function_call', name: 'shell', arguments: 'PRIVATE' }));
     approvalIds = [1, 2]; revision++;
     await expect('?', 'pending approval shows green'); checks.push('current approval fixture reaches the real host and displays green');
@@ -106,7 +127,7 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
     await until(() => lastSnapshot?.sequence, sequence => sequence > partialSequence + 1, 'subsequent poll');
     assert.equal((await view()).marker, '?');
     approvalIds = []; revision++;
-    await expect('', 'all approvals resolved'); checks.push('multiple approvals remain green until all resolve');
+    await expect('', 'all approvals resolved', true); checks.push('multiple approvals remain green until all resolve and generation resumes');
     approvalIds = [1]; revision++;
     const before = lastSnapshot.sequence; await until(() => lastSnapshot?.sequence, sequence => sequence > before, 'stale request poll');
     assert.equal((await view()).marker, ''); checks.push('a resolved approval ID does not revive green');
@@ -114,7 +135,7 @@ async function run({ send, runtime, until, worker, workerSession, socket, origin
     await expect('!', 'current task completion renders red'); checks.push('matching final completion returns red/count 1 despite late approval metadata');
     transport = false;
     await expect('', 'disconnect removes stale marker'); checks.push('native disconnect removes stale markers and leaves stored bookmarks unchanged');
-    assert.equal((await worker(`repository.dispatch('load').then(r=>r.state.bookmarks[0].replyState)`)) || null, null);
+    assert.equal((await worker(`repository.dispatch('load').then(r=>r.state.bookmarks.find(b=>b.id==='codex:${id}').replyState)`)) || null, null);
     assert.equal(stderr, '');
     const report = { passed: true, browser: version.product, checks, timings, nativeHost: process.env.WORKBENCH_NATIVE_HOST,
       approvalSource: 'synthetic read-only IPC publisher; current installed desktop approval endpoint is unavailable', realThrottle: process.env.WORKBENCH_REAL_THROTTLE === '1' };

@@ -95,6 +95,23 @@ test('unsupported capabilities do not display invented active or permission stat
   c.port().onDisconnect.emit();
 });
 
+test('a generating Codex thread has the open outline without an active selection or browser tab', async () => {
+  const c = await contractFixture();
+  for (const [phase, outlined] of [['complete',false],['generating',true],['awaiting_permission',false],['generating',true]]) {
+    c.set({enabled:false,phase,author:phase==='generating'?'user':'assistant'});
+    await c.tick();
+    for (const panel of c.panels) {
+      assert.equal(row(panel).classList.contains('tab-open'),outlined);
+      assert.equal(row(panel).classList.contains('tab-active'),false);
+      assert.equal(row(panel).querySelector('.bookmark-link').getAttribute('aria-current'),null);
+      assert.equal(row(panel).querySelector('.close-tab'),null);
+      assert.equal(row(panel,other).classList.contains('tab-open'),false);
+    }
+  }
+  c.port().onDisconnect.emit(); await flush();
+  for (const panel of c.panels) assert.equal(row(panel).classList.contains('tab-open'),false);
+});
+
 test('unchanged native observations renew freshness without replacing focused panel rows', async () => {
   const c = await contractFixture();
   const original = row(c.panels[0]); original.querySelector('.bookmark-link').focus();

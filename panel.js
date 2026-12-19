@@ -446,13 +446,15 @@
   }
   function paintTabStates() {
     tutorial.beforeRender();
+    const generating = new Set(CodexStatus?.isFresh(codexSnapshot) ?
+      codexSnapshot.threads.filter(thread => thread.phase === 'generating').map(thread => `codex:${thread.threadId}`) : []);
     for (const row of $('bookmark-list').querySelectorAll('.bookmark')) {
       const bookmarkId = row.dataset.pageId || row.dataset.bookmarkId;
       if (!bookmarkId) continue;
       const id = globalThis.BookmarkNavigation.pageIdForBookmark(bookmarkId);
       const nativeActive = CodexStatus?.isActive(codexSnapshot, id);
       const active = (id === 'dots:home' ? dotsActive() : tabState.activeId === id) || nativeActive;
-      toggle(row, 'tab-open', tabState.openIds.has(id) || nativeActive);
+      toggle(row, 'tab-open', tabState.openIds.has(id) || nativeActive || generating.has(id));
       toggle(row, 'tab-active', active);
       const close = row.querySelector('.close-tab');
       if (close) property(close, 'disabled', !tabState.openIds.has(id));
