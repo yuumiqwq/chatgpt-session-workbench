@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "__MSG_extensionName__",
   "short_name": "工作台",
-  "version": "0.4.75",
+  "version": "0.4.80",
   "minimum_chrome_version": "114",
   "description": "__MSG_extensionDescription__",
   "default_locale": "zh_CN",

@@ -4,9 +4,7 @@
 
 ChatGPT Session Workbench is a Microsoft Edge sidebar for managing ChatGPT and local Codex sessions in one place. Organize saved sessions into separate workspaces for different tasks, and follow their responses and approval requests through status indicators.
 
-Stable release: **0.4.74** · [Download](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/latest)
-
-Preview release: **0.4.75** · [Download preview](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/tag/v0.4.75-rc.1), for testing approval and response completion notifications; not yet submitted to the store.
+Stable release: **0.4.80** · [Download](https://github.com/yuumiqwq/chatgpt-session-workbench/releases/latest)
 
 ## Save and organize sessions
 
