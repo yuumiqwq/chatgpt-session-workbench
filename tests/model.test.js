@@ -388,14 +388,9 @@ test('同类项目创建、显式跨类别迁移、移出和解散保持全部�
   state = M.renameProject(state, { id: 'p', name: '新名称' });
   assert.equal(state.projects[0].name, '新名称');
   state = M.createProject(state, { id: 'q', name: '跨类别', sourceId: first.id, targetId: third.id });
-  assert.equal(state.bookmarks.find(b => b.id === first.id).categoryId, 'a');
-  assert.equal(state.projects.length, 0);
-  state = M.moveBookmark(state, { id: first.id, categoryId: 'b' });
-  state = M.createProject(state, { id: 'q', name: '同类项目', sourceId: first.id, targetId: third.id });
   assert.equal(state.bookmarks.find(b => b.id === first.id).categoryId, 'b');
   assert.equal(state.projects.length, 1);
   assert.equal(state.bookmarks.find(b => b.id === second.id).projectId, null);
-  state = M.moveBookmark(state, { id: second.id, categoryId: 'b' });
   state = M.joinProject(state, { id: second.id, projectId: 'q' });
   assert.equal(state.projects.length, 1); assert.equal(state.projects[0].id, 'q');
   state = M.detachBookmark(state, first.id);

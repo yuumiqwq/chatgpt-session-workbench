@@ -15,32 +15,33 @@ function storage(raw) {
   const writes = [];
   return { values, writes, async get() { return structuredClone(values); }, async set(data) { writes.push(structuredClone(data)); Object.assign(values, structuredClone(data)); } };
 }
-test('058 cross-category creation and joining are silent identity noops without writes', async () => {
+test('cross-category creation and joining use the destination category in one write each', async () => {
   const state = fixture();
-  assert.equal(M.createProject(state, { id: 'p', name: 'P', sourceId: id(1), targetId: id(5) }), state);
-  const grouped = M.createProject(state, { id: 'p', name: 'P', sourceId: id(1), targetId: id(2) });
-  assert.equal(M.joinProject(grouped, { id: id(5), projectId: 'p' }), grouped);
-  const s = storage(grouped), repo = R.createRepository(s);
-  await repo.dispatch('project-create', { name: 'P', sourceId: id(5), targetId: id(3) });
-  await repo.dispatch('project-join', { id: id(5), projectId: 'p' });
-  await repo.dispatch('project-join', { id: id(1), projectId: 'p' });
-  await repo.dispatch('project-detach', { id: id(5) });
-  await repo.dispatch('move', { id: id(5), categoryId: 'b' });
-  assert.equal(s.writes.length, 0);
+  const s = storage(state), repo = R.createRepository(s);
+  const { state: created } = await repo.dispatch('project-create', { name: 'P', sourceId: id(1), targetId: id(5) });
+  const project = created.projects[0];
+  assert.equal(project.categoryId, 'b');
+  assert.deepEqual(created.bookmarks.filter(b => b.projectId === project.id).map(b => b.categoryId), ['b', 'b']);
+  await repo.dispatch('project-join', { id: id(2), projectId: project.id });
+  const joined = s.values[R.KEY].bookmarks.find(b => b.id === id(2));
+  assert.equal(joined.categoryId, 'b'); assert.equal(joined.projectId, project.id);
+  await repo.dispatch('project-join', { id: id(1), projectId: project.id });
+  assert.equal(s.writes.length, 2);
 });
-test('058 project members leave without joining or creating another project', () => {
+test('project members transfer directly and the depleted project dissolves', () => {
   let state = fixture();
   state = M.createProject(state, { id: 'p', name: 'P', sourceId: id(1), targetId: id(2) });
   state = M.createProject(state, { id: 'q', name: 'Q', sourceId: id(3), targetId: id(4) });
+  state = M.joinProject(state, { id: id(5), projectId: 'q' });
   const next = M.joinProject(state, { id: id(1), projectId: 'q' });
-  assert.equal(next.bookmarks.find(b => b.id === id(1)).projectId, null);
-  assert.equal(next.bookmarks.find(b => b.id === id(1)).categoryId, 'a');
+  assert.equal(next.bookmarks.find(b => b.id === id(1)).projectId, 'q');
+  assert.equal(next.bookmarks.find(b => b.id === id(5)).categoryId, 'a');
   assert.deepEqual(next.projects.map(p => p.id), ['q']);
-  assert.equal(next.bookmarks.filter(b => b.projectId === 'q').length, 2);
-  const exit = M.createProject(state, { id: 'r', name: 'R', sourceId: id(1), targetId: id(5) });
-  assert.equal(exit.bookmarks.find(b => b.id === id(1)).categoryId, 'a');
-  assert.equal(exit.bookmarks.find(b => b.id === id(1)).projectId, null);
-  assert.equal(exit.projects.some(p => p.id === 'r'), false);
+  assert.equal(next.bookmarks.filter(b => b.projectId === 'q').length, 4);
+  const moved = M.createProject(state, { id: 'r', name: 'R', sourceId: id(1), targetId: id(6) });
+  assert.equal(moved.bookmarks.find(b => b.id === id(1)).categoryId, 'b');
+  assert.equal(moved.bookmarks.find(b => b.id === id(1)).projectId, 'r');
+  assert.equal(moved.bookmarks.find(b => b.id === id(2)).projectId, null);
 });
 test('058 two unfiled standalone conversations can form a project', () => {
   let state = M.emptyState();

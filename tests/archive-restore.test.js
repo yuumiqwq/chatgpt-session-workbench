@@ -4,11 +4,22 @@ const assert = require('node:assert/strict');
 const M = require('../model.js');
 const R = require('../repository.js');
 const url = 'https://chatgpt.com/c/11111111-abcd-4000-8000-123456789abc';
-function fixture() {
+const peerURL = url.replace('11111111', '22222222');
+const thirdURL = url.replace('11111111', '33333333');
+function fixture(projectSize = 0) {
   let state = M.createCategory(M.emptyState(), { id: 'a', name: 'Original' });
   state = M.createCategory(state, { id: 'b', name: 'Destination' });
   state = M.addBookmark(state, { url, title: 'Original', categoryId: 'a' });
-  state = M.removeBookmark(state, state.bookmarks[0].id);
+  const id = M.normalizeURL(url).id;
+  if (projectSize >= 2) {
+    state = M.addBookmark(state, { url: peerURL, title: 'Peer', categoryId: 'a' });
+    state = M.createProject(state, { id: 'p', name: 'Original project', sourceId: id, targetId: state.bookmarks[0].id });
+  }
+  if (projectSize === 3) {
+    state = M.addBookmark(state, { url: thirdURL, title: 'Third', categoryId: 'a' });
+    state = M.joinProject(state, { id: state.bookmarks[0].id, projectId: 'p' });
+  }
+  state = M.removeBookmark(state, id);
   const { archive, ...active } = state;
   const values = { [R.KEY]: active, [R.REMOVED_KEY]: { version: 1, archive } }, snapshots = [];
   let failAt = 0, writes = 0;
@@ -19,6 +30,60 @@ function fixture() {
   return { values, snapshots, storage, repo: R.createRepository(storage), entry: archive[0],
     failAt(n) { failAt = n; writes = 0; } };
 }
+
+test('restore reuses an existing project and its current name after restarting the repository', async () => {
+  const f = fixture(3);
+  await f.repo.dispatch('project-rename', { id: 'p', name: 'Renamed project' });
+  await f.repo.dispatch('category-rename', { id: 'a', name: 'Renamed category' });
+  const result = await R.createRepository(f.storage).dispatch('archive-restore', { id: f.entry.id });
+  assert.deepEqual(result.state.projects, [{ id: 'p', name: 'Renamed project', categoryId: 'a' }]);
+  assert.equal(result.categoryId, 'a');
+  assert.ok(result.state.bookmarks.every(item => item.projectId === 'p' && item.categoryId === 'a'));
+});
+
+test('auto-dissolved projects recover their identity and eligible remaining member after backup import', async () => {
+  const source = fixture(2), target = fixture();
+  const { backup } = await source.repo.dispatch('export');
+  const { [R.KEY]: existing } = target.values;
+  existing.categories[0].name = 'Other category';
+  existing.projects.push({ id: 'p', name: 'Other project', categoryId: 'a' });
+  for (const n of ['44444444', '55555555']) existing.bookmarks.push({ ...M.normalizeURL(url.replace('11111111', n)),
+    title: n, categoryId: 'a', projectId: 'p', createdAt: 0, updatedAt: 0 });
+  await target.repo.dispatch('import', backup);
+  await target.repo.dispatch('import', backup);
+  const result = await target.repo.dispatch('archive-restore', { id: source.entry.id });
+  const group = result.state.projects.find(item => item.name === 'Original project');
+  assert.ok(group);
+  assert.notEqual(group.id, 'p'); assert.notEqual(group.categoryId, 'a');
+  assert.deepEqual(result.state.bookmarks.filter(item => item.projectId === group.id).map(item => item.url), [url, peerURL]);
+  assert.equal(result.state.bookmarks.filter(item => item.projectId === 'p').length, 2);
+});
+
+test('restore rebuilds a dissolved project even when its remaining member has since moved', async () => {
+  const f = fixture(3);
+  const peerId = M.normalizeURL(peerURL).id, thirdId = M.normalizeURL(thirdURL).id;
+  await f.repo.dispatch('remove', { id: peerId });
+  const peerEntry = f.values[R.REMOVED_KEY].archive.at(-1);
+  await f.repo.dispatch('move', { id: thirdId, categoryId: 'b' });
+  f.failAt(2);
+  await assert.rejects(f.repo.dispatch('archive-restore', { id: f.entry.id }), /QUOTA/);
+  assert.deepEqual((await f.repo.dispatch('load')).state.projects, []);
+  await f.repo.dispatch('archive-restore', { id: f.entry.id });
+  const repo = R.createRepository(f.storage);
+  assert.equal((await repo.dispatch('load')).state.bookmarks.find(item => item.url === url).projectId, 'p');
+  const result = await repo.dispatch('archive-restore', { id: peerEntry.id });
+  assert.deepEqual(result.state.projects, [{ id: 'p', name: 'Original project', categoryId: 'a' }]);
+  assert.deepEqual(result.state.bookmarks.filter(item => item.projectId === 'p').map(item => item.url), [peerURL, url]);
+  assert.equal(result.state.bookmarks.find(item => item.id === thirdId).categoryId, 'b');
+});
+
+test('choosing a different category on restore leaves the original project alone', async () => {
+  const f = fixture(3);
+  const result = await f.repo.dispatch('archive-restore', { id: f.entry.id, categoryId: 'b' });
+  assert.equal(result.state.bookmarks[0].categoryId, 'b');
+  assert.equal(result.state.bookmarks[0].projectId, null);
+  assert.equal(result.state.bookmarks.filter(item => item.projectId === 'p').length, 2);
+});
 test('archive restore uses submitted title/category and consumes only the selected history record', async () => {
   const f = fixture();
   const other = { ...f.entry, id: 'archive:22222222-abcd-4000-8000-123456789abc' };

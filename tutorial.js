@@ -11,7 +11,7 @@
   const definitions = {
     collect: { title: '收藏当前对话', text: '收藏当前对话，默认放入当前打开的类别，没有打开的类别则放入未分类。', anchor: 'add-current' },
     quick: { title: '悬浮球快速收藏', text: "侧栏关闭状态下，可以点击页面右侧的悬浮球将当前页面快速收藏到“未分类”。", centered: true },
-    organize: { title: '分类结构：类别—项目（可选）—会话', text: '可以拖动会话来调整类别。\n\n项目是可选的结构，把多个会话拖动到一起可以形成项目，只有同类别的会话可以形成项目。', anchor: 'category-list' },
+    organize: { title: '分类结构：类别—项目（可选）—会话', text: '可以拖动会话来调整类别。\n\n项目是可选的结构，把多个会话拖动到一起可以形成项目。', anchor: 'category-list' },
     open: { title: '已打开的会话、当前会话', text: '已打开的 ChatGPT 会话会拥有边框，当前正在查看的会话会被高亮。', sample: 'states' },
     close: { title: '关闭已打开的会话', text: '点这里会关闭该会话的标签页，不会删除对该会话的收藏哦。' },
     new: { title: '新建会话', text: '此处可以跳转 ChatGPT 新对话界面。', anchor: 'new-chat' },

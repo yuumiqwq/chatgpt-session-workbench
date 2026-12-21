@@ -10,12 +10,14 @@ module.exports = async ({ command, evaluate, waitFor, shot, root, output, versio
     const event = () => { const handlers = new Set(); return { addListener: fn => handlers.add(fn), removeListener: fn => handlers.delete(fn), emit: (...args) => handlers.forEach(fn => fn(...args)) }; };
     const changed = event(), values = {}, actions = [], writes = [], created = [];
     const local = { async get() { return structuredClone(values); }, async set(data) {
-      writes.push(structuredClone(data)); Object.assign(values, structuredClone(data)); changed.emit(data, 'local');
+      writes.push(structuredClone(data)); Object.assign(values, structuredClone(data));
+      changed.emit(Object.fromEntries(Object.entries(data).map(([key, newValue]) => [key, { newValue }])), 'local');
     } };
     const repo = BookmarkRepository.createRepository(local);
     globalThis.test = { repo, values, actions, writes, created, set: state => local.set({ sessionBookmarks: state }) };
     Object.defineProperty(globalThis, 'chrome', { configurable: true, value: {
-      runtime: { id: 'interaction-test', onMessage: event(), connect() { return { onDisconnect: event(), postMessage() {} }; },
+      runtime: { id: 'interaction-test', getURL: path => new URL(path, location.href).href,
+        onMessage: event(), connect() { return { onDisconnect: event(), postMessage() {} }; },
         async sendMessage(m) { actions.push(m); if (['dots-get','codex-status'].includes(m.action)) return { ok: true, snapshot: {} };
           if (m.action.startsWith('tutorial-')) return { ok: true, show: false };
           if (m.action === 'stats-today') return { ok: true, available: false };
@@ -53,7 +55,7 @@ module.exports = async ({ command, evaluate, waitFor, shot, root, output, versio
   await drag(demo1, '.list-heading');
   await waitFor('test.values.sessionBookmarks.projects.length === 0');
   assert.equal(await evaluate('document.querySelector("#editor").open'), false);
-  // A full list makes the drop destination another visible row rather than an empty gap.
+  // Exercise drops onto session rows in a full list.
   await evaluate(`(() => {
     const M = BookmarkModel; let state = M.createCategory(M.createCategory(M.demoState(1), {id:'a',name:'A'}), {id:'b',name:'B'});
     for (let n=1;n<=40;n++) state = M.addBookmark(state, {url:'https://chatgpt.com/c/'+String(n).padStart(8,'0')+'-abcd-4000-8000-123456789abc', title:'会话'+n, categoryId:n===2?'b':'a'}, n);
@@ -65,22 +67,20 @@ module.exports = async ({ command, evaluate, waitFor, shot, root, output, versio
   const count = await evaluate('test.writes.length');
   await drag(row(1), row(2));
   assert.equal(await evaluate('test.writes.length'), count);
-  assert.equal(await evaluate('document.querySelector("#editor").open'), false);
-  await evaluate(`test.repo.dispatch('project-create', { name:'P', sourceId:${JSON.stringify(id(1))}, targetId:${JSON.stringify(id(3))} })`);
+  assert.equal(await evaluate('document.querySelector("#editor").open'), true);
+  await evaluate(`document.querySelector('[name=project-name]').value = '跨类别项目'`); await click('#save-button');
   await waitFor('document.querySelectorAll(".session-project").length === 1');
+  assert.equal(await evaluate('test.values.sessionBookmarks.projects[0].categoryId'), 'b');
   const unchanged = await evaluate('test.writes.length');
-  await drag(row(1), row(3)); assert.equal(await evaluate('test.writes.length'), unchanged);
   await drag(row(1), row(2));
-  await waitFor('test.values.sessionBookmarks.projects.length === 0');
-  assert.deepEqual(await evaluate(`(() => {const b=test.values.sessionBookmarks.bookmarks.find(b=>b.id===${JSON.stringify(id(1))}); return [b.categoryId,b.projectId,document.querySelector('#editor').open];})()`), ['a', null, false]);
-  await evaluate(`test.repo.dispatch('project-create', { name:'P', sourceId:${JSON.stringify(id(1))}, targetId:${JSON.stringify(id(3))} })`);
+  assert.equal(await evaluate('test.writes.length'), unchanged);
   await evaluate(`test.repo.dispatch('project-create', { name:'Q', sourceId:${JSON.stringify(id(4))}, targetId:${JSON.stringify(id(5))} })`);
   await waitFor('document.querySelectorAll(".session-project").length === 2');
   await drag(row(1), row(4));
   await waitFor('test.values.sessionBookmarks.projects.length === 1');
-  assert.equal(await evaluate('test.values.sessionBookmarks.bookmarks.filter(b=>b.projectId).length'), 2);
-  await drag(row(1), '.session-project');
-  await waitFor('test.values.sessionBookmarks.bookmarks.filter(b=>b.projectId).length === 3');
+  assert.equal(await evaluate('test.values.sessionBookmarks.bookmarks.filter(b=>b.projectId).length'), 3);
+  await drag(row(2), '.session-project');
+  await waitFor('test.values.sessionBookmarks.bookmarks.filter(b=>b.projectId && b.categoryId=== "a").length === 4');
   await drag(row(1), '[data-category-id="b"]');
   await waitFor(`test.values.sessionBookmarks.bookmarks.find(b=>b.id===${JSON.stringify(id(1))}).categoryId === 'b'`);
   assert.equal(await evaluate(`test.values.sessionBookmarks.bookmarks.find(b=>b.id===${JSON.stringify(id(1))}).projectId`), null);
@@ -93,6 +93,15 @@ module.exports = async ({ command, evaluate, waitFor, shot, root, output, versio
   await click('#save-button');
   await new Promise(resolve => setTimeout(resolve, 100));
   await waitFor(`test.values.sessionBookmarks.bookmarks.some(b=>b.title==='键盘修改' && b.projectId===null)`);
+  await evaluate(`test.repo.dispatch('remove', { id: ${JSON.stringify(id(5))} })`);
+  await waitFor('test.values.sessionBookmarks.projects.length === 0');
+  await click('#filter-removed');
+  await waitFor('document.querySelector(".archived-bookmark")');
+  await click('.archived-bookmark [data-focus-key^="archive-edit:"]');
+  await click('#delete-button');
+  await waitFor('document.querySelectorAll(".session-project .bookmark").length === 2');
+  assert.equal(await evaluate('test.values.sessionBookmarks.projects[0].name'), 'Q');
+  await click('#filter-all');
   const layouts = [];
   await command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   for (const width of [260, 320, 380]) {
@@ -119,7 +128,7 @@ module.exports = async ({ command, evaluate, waitFor, shot, root, output, versio
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.tab-open')).outlineStyle`), 'solid');
   await shot('058-interaction-forced-colors.png');
   const report = { browser: version.product, mode: 'isolated headless Edge; production panel/model/repository with in-memory Chrome adapter',
-    passed: ['two fixed demos and official URL click', 'unfiled demo project and heading detach', 'cross-category no write/no dialog', 'full list drop leaves original category', 'own project no write', 'different projects isolate', 'same-category project join', 'explicit category transfer', 'native Enter editor detach', '260/320/380 layout and text contrast >= 4.5', 'forced colors outline'], layouts };
+    passed: ['two fixed demos and official URL click', 'unfiled demo project and heading detach', 'cross-category project creation', 'own project no write', 'direct transfer between projects', 'cross-category project join', 'explicit category transfer', 'native Enter editor detach', 'archive restores the dissolved project', '260/320/380 layout and text contrast >= 4.5', 'forced colors outline'], layouts };
   await fs.writeFile(path.join(output, '058-browser-report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 };
