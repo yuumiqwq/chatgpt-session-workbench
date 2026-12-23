@@ -15,7 +15,14 @@ async function setup(mode='paired'){
   if(mode==='hidden')assistant.setAttribute('hidden','');
   if(mode==='pending')tail.turn.setAttribute('data-talvt-turn-state','pending');
   if(mode==='stop')g.node('button',{'data-testid':'stop-button'},'Stop',g.D.composer(g.document).closest('form'));
-  if(mode==='permission'){tail.turn.setAttribute('data-talvt-turn-state','in_progress');const card=g.node('div',{},'',assistant);g.node('button',{},'Allow once',card);g.node('button',{},'Deny',card);}
+  if(mode==='permission'||mode==='permission-new-user'){
+    tail.turn.setAttribute('data-talvt-turn-state','in_progress');
+    const card=g.node('div',{},'',assistant);
+    g.node('button',{},'Allow once',card);g.node('button',{},'Deny',card);
+    const form=g.D.composer(g.document).closest('form');
+    g.node('button',{'aria-label':'停止'},'',form);
+    if(mode==='permission-new-user')g.work(5,{assistant:false,controls:false});
+  }
   if(mode==='duplicate'){const dup=g.work(9,{controls:false});dup.outer.setAttribute('data-turn-key',key);g.document.body.insertBefore(dup.outer,tail.outer);}
  }});return {f,tail,assistant};
 }
@@ -30,6 +37,19 @@ test('same Work turn reversed physical tail finishes r10 without a new user or a
 });
 for(const mode of ['new-user','user-only','empty','hidden','pending','stop','permission','duplicate'])test('same-turn completion does not manufacture red: '+mode,async()=>{
  const {f}=await setup(mode),panel=await f.mountPanel();await tick(f);const reply=f.values.sessionBookmarks.bookmarks[0].replyState;assert.equal(reply.author==='assistant'&&reply.phase==='complete',false);assert.equal(panel.querySelector('.reply-marker')?.textContent==='!',false);assert.equal(panel.querySelector('.reply-count'),null);
+});
+test('reversed running Work pair displays its permission marker while Stop is present',async()=>{
+ const {f,assistant}=await setup('permission'),panel=await f.mountPanel();await tick(f);
+ assert.equal(f.D.reply(f.document).phase,'awaiting_permission');
+ assert.equal(f.D.executionHead(f.document).replyId,saved.messageId);
+ assert.equal(panel.querySelector('.permission-marker')?.textContent,'?');
+ assistant.children.at(-1).remove();await f.mutate();await tick(f);
+ assert.equal(Boolean(panel.querySelector('.reply-marker')),false);
+});
+test('permission from a reversed older Work pair does not belong to a later user',async()=>{
+ const {f}=await setup('permission-new-user'),panel=await f.mountPanel();await tick(f);
+ assert.equal(f.D.reply(f.document).author,'user');
+ assert.equal(Boolean(panel.querySelector('.permission-marker')),false);
 });
 test('same-turn completion rolls back failed storage and retries',async()=>{
  const {f}=await setup(),set=f.chrome.storage.local.set;f.chrome.storage.local.set=async data=>{if(data.sessionBookmarks?.bookmarks[0]?.replyState?.revision===11)throw Error('injected write failure');return set(data);};

@@ -226,18 +226,21 @@
     if (valid(remembered) && valid(known) && remembered !== known) return null;
     return valid(remembered) ? remembered : valid(known) ? known : undefined;
   }
-  // Work may mount the two roles of its final completed turn in reverse order.
+  // Work may mount the two roles of its latest turn in reverse order.
   // Select a logical tail without changing the physical entries used by lineage.
   function logicalTail(document, entries = messages(document)) {
     const user = entries.at(-1), assistant = entries.at(-2);
     if (!document || user?.author !== 'user' || assistant?.author !== 'assistant' ||
-        user.turn !== assistant.turn || user.turn.getAttribute('data-talvt-turn-state') !== 'complete') return user;
+        user.turn !== assistant.turn) return user;
     const key = user.turn.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.toLowerCase();
     if (!UUID.test(key || '') || user.id !== `work-${key}-user` || assistant.id !== `work-${key}-assistant` ||
         entries.filter(item => item.id === user.id || item.id === assistant.id).length !== 2 ||
-        !visible(user.node) || !(assistant.node.matches(WORK_AGENT) ? rendered(assistant.node.parentElement, true) : visible(assistant.node)) || !assistant.body ||
-        !textOnly(assistant.body).trim() || generationActive(document, assistant) || permissionEvidence(assistant).detected) return user;
-    return assistant;
+        !visible(user.node) || !(assistant.node.matches(WORK_AGENT) ? rendered(assistant.node.parentElement, true) : visible(assistant.node))) return user;
+    const phase = user.turn.getAttribute('data-talvt-turn-state');
+    if (phase === 'in_progress') return assistant;
+    if (phase === 'complete' && assistant.body && textOnly(assistant.body).trim() &&
+        !generationActive(document, assistant) && !permissionEvidence(assistant).detected) return assistant;
+    return user;
   }
   function reply(document, entries = messages(document), busy, options = {}) {
     options ||= {};
