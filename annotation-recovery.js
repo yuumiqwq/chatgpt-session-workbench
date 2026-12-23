@@ -89,6 +89,45 @@
     }
   }
 
+  // Keep complete interactive components together when the site's DIL parser
+  // failed. Preserve their source without interpreting directives or handlers.
+  function interactiveBlocks(lines) {
+    const blocks = new Map();
+    const tags = [];
+    let start, setup, fence, interactive;
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i].trim();
+      const run = /^(\x60{3,}|~{3,})/.exec(line)?.[1];
+      if (fence || run) {
+        if (!fence) fence = run;
+        else if (run?.startsWith(fence) && line === run) fence = undefined;
+        setup = undefined;
+        continue;
+      }
+      if (!tags.length && /^\{@body\b/.test(line)) {
+        setup ??= i;
+        line = line.replace(/^\{@body\b.*?\}\s*(?=<(?:box|card|grid|row)\b)/, '');
+        if (line.startsWith('{@body')) continue;
+      }
+      const open = /^<(box|card|grid|row)\b/.exec(line)?.[1];
+      const close = /^<\/(box|card|grid|row)>$/.exec(line)?.[1];
+      if (open && !/<\/(?:box|card|grid|row)>/.test(line) && !/\/>$/.test(line)) {
+        if (!tags.length) {
+          start = setup ?? i;
+          interactive = setup !== undefined;
+        }
+        tags.push(open);
+      }
+      if (tags.length && /\{(?:@body|#(?:each|if|await))\b/.test(line)) interactive = true;
+      if (close && close === tags.at(-1)) {
+        tags.pop();
+        if (!tags.length && interactive) blocks.set(start, i);
+      }
+      if (line) setup = undefined;
+    }
+    return blocks;
+  }
+
   function render(tail, annotations) {
     const host = document.createElement('div');
     host.setAttribute('data-workbench-annotation-tail', '');
@@ -99,9 +138,11 @@
       'ul{padding-inline-start:1.5em}p,li{white-space:pre-wrap}pre,section{overflow:auto}',
       'pre,code{background:color-mix(in srgb,currentColor 6%,transparent);border-radius:.35em;padding:.12em .3em}pre{padding:1em}',
       'table{width:100%;border-collapse:collapse;text-align:start;font-size:.92em}th,td{text-align:start;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent);padding:.45em}',
-      'a{color:inherit;text-underline-offset:.18em}sup,small{opacity:.75}hr{opacity:.25}'
+      'a{color:inherit;text-underline-offset:.18em}sup,small{opacity:.75}hr{opacity:.25}',
+      'details{margin:0 0 1em}summary{cursor:pointer}'
     ].join(''));
     const lines = tail.split('\n');
+    const interactive = interactiveBlocks(lines);
     let list, block;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -111,6 +152,13 @@
         const start = ++i;
         while (i < lines.length && !lines[i].trim().startsWith(fence)) i++;
         element(root, 'pre', lines.slice(start,i).join('\n'));
+      } else if (interactive.has(i)) {
+        const end = interactive.get(i);
+        const details = element(root, 'details');
+        element(details, 'summary', '查看组件源码');
+        element(details, 'pre', lines.slice(i, end + 1).join('\n'));
+        i = end;
+        block = null;
       } else if (!line || /^<\/?box(?: [^>]*)?>$/.test(line)) {
         block = null;
       } else if (/^#{1,6} /.test(line)) {

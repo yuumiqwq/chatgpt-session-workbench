@@ -22,6 +22,14 @@ module.exports = async ({ command, evaluate, waitFor, socket }) => {
   const m = reply();
   m.content.parts[0] += '\n## After\n'+tag+'\n[Link](https://example.com/) [Bad](javascript:alert)\n' +
     '<img src="https://example.com/pixel" onerror="alert(1)">\n| A | B |\n|---|---|\n| 1 | 2 |';
+  const staticGrid = '<box gap={3}>\n  <grid columns={10}>\n' +
+    '    {#each [8,5,6,2,4,1,7,9,3,0] as v,k}\n      <title>{v}</title>\n    {/each}\n  </grid>\n</box>';
+  const interactiveCard = '{@body const d=3}\n{@body const [idx,setIdx]=DIL.useState(3)} <card gap={3}>\n' +
+    '  <row gap={1}> {#each [8,5,6,2,4,1,7,9,3,0] as v,k}\n    {k}\n    ### {v}\n' +
+    '    <text size="xs" color={k===idx?"#DC2626":"#2563EB"}>{k===idx?"i":k===idx-3?"j":" "}</text>\n' +
+    '  {/each}\n  </row>\n  <button onClick={() => setIdx(idx+1)}>Next</button>\n</card>';
+  m.content.parts[0] += '\n\n' + staticGrid + '\n\n' + interactiveCard + '\n\n### After the visualization\n\n' +
+    '~~~\n' + interactiveCard + '\n~~~';
   const pause = () => new Promise(resolve => setTimeout(resolve,240));
   await evaluate(`
     const message=${JSON.stringify(m)}, id=message.id, conversation='${conversation}';
@@ -55,6 +63,14 @@ module.exports = async ({ command, evaluate, waitFor, socket }) => {
     tail().shadowRoot.querySelectorAll('img,script').length,tail().shadowRoot.querySelectorAll('tr').length,
     tail().shadowRoot.querySelectorAll('sup').length,tail().shadowRoot.querySelector('h2').textContent,
     subscribers.size]`), [1,0,2,2,'After',1]);
+  assert.deepEqual(await evaluate(`(() => {
+    const root=tail().shadowRoot, blocks=[...root.querySelectorAll('details')];
+    return [blocks.map(block=>[block.open,block.querySelector('pre').textContent]),
+      root.querySelector('h3').textContent, root.querySelector('pre:not(details pre)').textContent,
+      root.querySelectorAll('button').length, [...root.querySelectorAll('p')].some(p=>p.textContent.includes('{@body'))];
+  })()`), [[[false,staticGrid],[false,interactiveCard]],'After the visualization',interactiveCard,0,false]);
+  await evaluate("tail().shadowRoot.querySelectorAll('summary')[1].click()");
+  assert.equal(await evaluate("tail().shadowRoot.querySelectorAll('details')[1].open"),true);
   await evaluate("notify();node.append('Previously absent text')");
   await waitFor('!tail() && !p.hidden && !subscribers.size');
   await evaluate("node.lastChild.remove();p.textContent=':codex-annotation'");
