@@ -6,7 +6,7 @@
 2. 打开 Edge 的 `edge://extensions`，开启“开发人员模式”，点击“加载解压缩的扩展”，选择包内 `extension` 文件夹。
 3. 点击工作台的“添加 Codex”，未连接时点击“下载连接器”，保留文件名并运行；等待“安装完成”后回到弹窗点击“重新检测”。正常安装无需复制扩展 ID，也无需输入命令；找不到 Codex 数据目录时，可先运行 Codex 后重试，或点击“选择 Codex 目录”。完整包根目录的 `setup.exe` 仍可直接使用。
 
-“下载连接器”保存独立安装器，运行所需文件嵌入 EXE，下载目录无需其他文件。下载文件名中的当前扩展 ID 用于配置允许来源，重复下载的 `(1)` 后缀受支持；请保留文件名。商店版与手动加载版均使用各自实际 ID，安装时保留本程序此前已登记的来源。连接器安装于当前用户目录或 E 盘既有位置，浏览器不会自动运行 EXE。
+“下载连接器”保存独立安装器，运行所需文件嵌入 EXE，下载目录无需其他文件。下载文件名中的当前扩展 ID 用于配置允许来源，重复下载的 `(1)` 后缀受支持；请保留文件名。商店版与手动加载版均使用各自实际 ID，安装时保留本程序此前已登记的来源。连接器与 Codex 数据分开存放，浏览器不会自动运行 EXE。
 
 安装程序按文件校验值使用独立的程序目录，已运行的旧连接器保留到其连接自然结束。安装成功后，“重新检测”关闭旧原生连接并连接新登记的程序；旧文件留给卸载程序按固定文件清单清理。相同版本重复安装跳过内容一致的程序文件，更新不会终止其他 Codex 客户端或修改其历史。
 
@@ -28,7 +28,7 @@
 .\install.ps1 -ExtensionDirectory '扩展目录的绝对路径' -CodexHome 'Codex数据目录的绝对路径' -PlanOnly
 ```
 
-移除 `-PlanOnly` 才执行安装；可加 `-PlanDirectory` 将计划写入指定目录。`-ExtensionId` 仍支持显式指定，`-InstallDirectory` 可指定安装位置。省略扩展目录时依次采用本程序已有安装记录、包同级 extension；省略 Codex 数据目录时依次采用已有记录、CODEX_HOME、当前用户的 .codex。安装位置沿用既有规则：有 E 盘时为该盘 Apps 下的 ChatGPTSessionWorkbench，否则为当前用户 LocalAppData 的 Programs 目录。
+移除 `-PlanOnly` 才执行安装；可加 `-PlanDirectory` 将计划写入指定目录。`-ExtensionId` 仍支持显式指定，`-InstallDirectory` 可指定安装位置。省略扩展目录时依次采用本程序已有安装记录、包同级 extension；首次安装默认使用 `%LOCALAPPDATA%\Programs\ChatGPTSessionWorkbench`，升级时沿用 Edge 已登记且安装记录匹配的本地固定盘目录。连接器优先沿用仍然存在的 Codex 数据目录，首次安装或原目录失效时按 `CODEX_HOME` 查找。未设置该变量时使用 `%USERPROFILE%\.codex`。
 
 安装只登记当前用户的 Edge Native Messaging host，允许来源限定为计算或显式指定的 ID，无需管理员权限。安装器不读取浏览器 profile 或 Codex 登录凭据。setup 使用系统 Windows PowerShell 5.1 调用未签名本地脚本，ExecutionPolicy Bypass 仅用于该子进程，不修改用户或机器策略；组织策略和 SmartScreen 仍可能阻止运行，本包不解除下载标记。
 

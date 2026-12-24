@@ -23,6 +23,40 @@ function run(f, extra = [], script = path.join(f.dir, 'install.ps1')) {
     '-InstallDirectory', f.install, '-CodexHome', f.home, '-PlanOnly', ...extra], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
 }
 function plan(result) { assert.equal(result.status, 0, result.stderr || result.error?.message); return JSON.parse(result.stdout.replace(/^\uFEFF/, '')); }
+test('automatic installation uses per-user programs and only reuses a matching local registration', () => {
+  const f = fixture('auto-path-');
+  const wrapper = path.join(f.dir, 'auto.ps1');
+  fs.writeFileSync(wrapper, `$ErrorActionPreference = 'Stop'
+function Get-Item {
+    param($LiteralPath, $ErrorAction)
+    if ($LiteralPath -notlike 'HKCU:*') { throw 'Unexpected lookup' }
+    if ($env:TEST_MANIFEST) {
+        $key = [PSCustomObject]@{}
+        $key | Add-Member ScriptMethod GetValue { $env:TEST_MANIFEST }
+        return $key
+    }
+}
+& (Join-Path $PSScriptRoot 'install.ps1') -PlanOnly
+`);
+  const auto = (registration = '') => plan(spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', wrapper],
+    { windowsHide: true, encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, LOCALAPPDATA: f.dir, CODEX_HOME: f.home, TEST_MANIFEST: registration } }));
+  const fresh = auto();
+  assert.equal(fresh.installDirectory, path.join(f.dir, 'Programs', 'ChatGPTSessionWorkbench'));
+  assert.equal(fresh.codexHome, f.home);
+  assert.equal(fs.existsSync(fresh.installDirectory), false);
+  const custom = plan(run(f));
+  fs.mkdirSync(path.dirname(custom.manifestPath), { recursive: true });
+  fs.writeFileSync(custom.manifestPath, '{}');
+  assert.equal(auto(custom.manifestPath).installDirectory, fresh.installDirectory);
+  const state = path.join(f.install, 'install-state.json');
+  fs.writeFileSync(state, JSON.stringify({ ...custom, codexHome: path.join(f.dir, 'missing') }));
+  const upgraded = auto(custom.manifestPath);
+  assert.equal(upgraded.installDirectory, f.install);
+  assert.equal(upgraded.codexHome, f.home);
+  fs.writeFileSync(state, JSON.stringify({ ...custom, manifestPath: 'wrong' }));
+  assert.equal(auto(custom.manifestPath).installDirectory, fresh.installDirectory);
+});
 test('installer derives ID without a parameter from colocated extension using Windows UTF-16LE', () => {
   const f = fixture('auto-');
   const p = plan(run(f));

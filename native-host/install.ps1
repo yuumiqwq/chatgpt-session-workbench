@@ -17,10 +17,28 @@ function Get-PayloadHash([string]$Path) {
     try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
     finally { $stream.Dispose(); $sha.Dispose() }
 }
-if (-not $InstallDirectory) {
-    if (Test-Path -LiteralPath 'E:\' -PathType Container) { $InstallDirectory = 'E:\Apps\ChatGPTSessionWorkbench' }
-    else { $InstallDirectory = Join-Path $env:LOCALAPPDATA 'Programs\ChatGPTSessionWorkbench' }
+$registryPath = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\' + $hostName
+function Get-RegisteredDirectory {
+    # Only reuse a local installation identified by both Edge and our own record.
+    $key = Get-Item -LiteralPath $registryPath -ErrorAction SilentlyContinue
+    if (-not $key) { return }
+    $path = $key.GetValue('')
+    if ($path -isnot [string] -or $path -notmatch '^[a-z]:\\') { return }
+    try {
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+        if ($drive.DriveType -ne 'Fixed' -or -not $drive.IsReady) { return }
+        $directory = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($path))
+        if ($path -ne (Join-Path $directory "native-host\$hostName.json") -or -not [IO.File]::Exists($path)) { return }
+        $record = Join-Path $directory 'install-state.json'
+        if (-not [IO.File]::Exists($record)) { return }
+        $saved = Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($saved.version -eq 1 -and $saved.installDirectory -eq $directory -and $saved.manifestPath -eq $path) {
+            return $directory
+        }
+    } catch { return }
 }
+if (-not $InstallDirectory) { $InstallDirectory = Get-RegisteredDirectory }
+if (-not $InstallDirectory) { $InstallDirectory = Join-Path $env:LOCALAPPDATA 'Programs\ChatGPTSessionWorkbench' }
 function Get-ExtensionPath([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
     if ($full.Length -gt [IO.Path]::GetPathRoot($full).Length) { $full = $full.TrimEnd([char[]]'\/') }
@@ -37,7 +55,7 @@ if (Test-Path -LiteralPath $statePath -PathType Leaf) {
     }
     $previous = $state
 }
-if (-not $CodexHome -and $previous.codexHome) { $CodexHome = $previous.codexHome }
+if (-not $CodexHome -and $previous.codexHome -and [IO.Directory]::Exists($previous.codexHome)) { $CodexHome = $previous.codexHome }
 if (-not $CodexHome) {
     if ($env:CODEX_HOME) { $CodexHome = $env:CODEX_HOME }
     else { $CodexHome = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.codex' }
@@ -100,7 +118,6 @@ finally { $sha.Dispose() }
 $payloadDirectory = Join-Path $native ('v-' + $payloadHash.Substring(0, 16))
 $hostPath = Join-Path $payloadDirectory 'workbench-codex-host.exe'
 $manifestPath = Join-Path $native ($hostName + '.json')
-$registryPath = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\' + $hostName
 $origins = @('chrome-extension://' + $ExtensionId + '/')
 foreach ($origin in @($previous.allowedOrigins) + @($(if ($previous.extensionId -cmatch '^[a-p]{32}$') { 'chrome-extension://' + $previous.extensionId + '/' }))) {
     if ($origin -is [string] -and $origin -cmatch '^chrome-extension://[a-p]{32}/$' -and $origins -cnotcontains $origin) { $origins += $origin }

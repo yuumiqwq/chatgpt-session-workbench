@@ -38,10 +38,6 @@ internal static class Setup
             using (var marker = assembly.GetManifestResourceStream("payload.install.ps1"))
                 if (marker == null) return new Payload { DirectoryPath = AppDomain.CurrentDomain.BaseDirectory };
             string parent = Path.Combine(Path.GetTempPath(), "ChatGPTSessionWorkbench");
-            if (Directory.Exists(@"E:\")) parent = @"E:\Temp\ChatGPTSessionWorkbench";
-            try { Directory.CreateDirectory(parent); }
-            catch (UnauthorizedAccessException) { parent = Path.Combine(Path.GetTempPath(), "ChatGPTSessionWorkbench"); Directory.CreateDirectory(parent); }
-            catch (IOException) { parent = Path.Combine(Path.GetTempPath(), "ChatGPTSessionWorkbench"); Directory.CreateDirectory(parent); }
             var payload = new Payload { DirectoryPath = Path.Combine(parent, "setup-" + Guid.NewGuid().ToString("N")), owned = true };
             try
             {
