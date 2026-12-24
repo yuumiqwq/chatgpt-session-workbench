@@ -710,8 +710,12 @@
           const tab = await bounded(() => browser.tabs.get(lease.tabId), end - Date.now());
           const window = await bounded(() => browser.windows.get(lease.windowId));
           if (tab.active!==false || tab.windowId!==lease.windowId || window.type!=='normal') { await adopt(tab.id,tab.active!==false?'tab-active':'host-changed'); reason = 'temporary-adopted'; break; }
-          if (pageId(tab.pendingUrl || tab.url) !== job.id || tab.windowId !== lease.windowId) { reason = 'route-changed'; break; }
-          if (tab.status === 'loading') { await pause(pollMs); continue; }
+          // Edge may still report our marked blank document after tabs.update resolves.
+          // Wait for the target to commit before asking its content script for a receipt.
+          const route = tab.pendingUrl || tab.url;
+          if (route === 'about:blank' + lease.marker && runtimeOwned.has(tab.id)) { await pause(pollMs); continue; }
+          if (pageId(route) !== job.id) { reason = 'route-changed'; break; }
+          if (tab.status === 'loading' || tab.pendingUrl) { await pause(pollMs); continue; }
           const requestId = `${lease.marker}:${now()}`, sentAt = now();
           let receipt;
           try { receipt = await bounded(() => browser.tabs.sendMessage(tab.id,
@@ -721,7 +725,8 @@
           const currentWindow = await bounded(() => browser.windows.get(lease.windowId));
           if (current.active!==false || current.windowId!==lease.windowId || currentWindow.type!=='normal') { await adopt(tab.id,current.active!==false?'tab-active':'host-changed'); reason = 'temporary-adopted'; break; }
           if (lease.adopted || lease.closed || !state.jobs.includes(job) || !await sourceValid(job,await queryTabs())) { reason = 'canceled'; break; }
-          if (pageId(current.url) !== job.id || current.pendingUrl && pageId(current.pendingUrl) !== job.id || current.status === 'loading') { reason = 'route-changed'; break; }
+          if (pageId(current.url) !== job.id || current.pendingUrl && pageId(current.pendingUrl) !== job.id) { reason = 'route-changed'; break; }
+          if (current.status === 'loading' || current.pendingUrl) { await pause(pollMs); continue; }
           const r = receipt?.activity ? M.markerState({kind:'chatgpt',replyState:receipt.replyState,activity:receipt.activity}).reply : receipt?.replyState;
           // A fresh owned page and the untouched source must independently agree
           // on the same completed pair. This resolves virtualized ancestry gaps

@@ -4,6 +4,29 @@ const W = require('../closed-watch.js');
 const { fixture, chat } = require('./closed-watch-fixture.cjs');
 const id = n => W.pageId(chat(n));
 
+test('an owned blank tab can remain visible briefly before the destination commits', async () => {
+  const f = fixture({timeoutMs:500});
+  await f.service.recover(); await f.close();
+  const {get,update} = f.browser.tabs;
+  let blank, reads = 0;
+  f.browser.tabs.update = async (id, data) => {
+    blank = await get(id);
+    return update(id,data);
+  };
+  f.browser.tabs.get = async id => {
+    const live = await get(id);
+    if (id === blank?.id) {
+      if (++reads === 1) return blank;
+      if (reads === 2) return {...blank,pendingUrl:live.url};
+    }
+    return live;
+  };
+  f.advance(); await f.service.tick();
+  assert.ok(reads >= 3);
+  assert.equal(f.probes.length,1);
+  assert.deepEqual(f.closed,[100]);
+});
+
 test('0.4.21 moved or repurposed blank collector is retained without navigating the user page', async () => {
  for(const mode of ['moved','route','window-unknown']){
   const f=fixture();await f.service.recover();await f.close();const query=f.browser.tabs.query;
