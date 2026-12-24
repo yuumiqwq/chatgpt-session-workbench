@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.81';
+  const BACKGROUND_VERSION = '0.4.82';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -308,6 +308,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
         const boundActivity=boundWork?executionBasis.activity:null;
         const reloadedTurn=boundWork && BookmarkWorkExecution.reloadedBoundTurn(executionBasis.current,boundActivity,sender.tab.id,message.documentId);
         let terminalView=null,permissionSnapshot=null;
+        const reloadedUnbound = replacement && BookmarkModel.reloadedUnboundWork(executionBasis.activity,executionBasis.current,message.documentId);
         let replacementSuccessor=false, replacementUserCompletion=false, replacementSupplemental=false, replacementActivityGap=false, recoveryInSameDocument=false, recoveryFromDepartedTab=false;
         if (replacement) {
           const activity = executionBasis.activity, saved = executionBasis.current;
@@ -408,9 +409,9 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
                   const prior = view.messages.findIndex(item=>item.id===priorUser);
                   const current = view.messages.findIndex(item=>item.id===head.turnId);
                   const {userCreatedAt} = view.messages[current];
-                  // With the old tab gone, a fresh latest page can establish a
-                  // successor even when pagination omits the saved user's row.
-                  const newer = recoveryFromDepartedTab && prior===-1 && Number.isSafeInteger(userCreatedAt) &&
+                  // A replacement document may receive only the latest page.
+                  // The later user must then postdate the saved observation.
+                  const newer = (recoveryFromDepartedTab || reloadedUnbound) && prior===-1 && Number.isSafeInteger(userCreatedAt) &&
                     userCreatedAt > executionBasis.current.observedAt && userCreatedAt <= view.requestedAt;
                   if (replacementUserCompletion || supplemental ? !supplemental && prior !== current : !newer && (prior < 0 || prior >= current || view.messages[prior].role!=='user'))
                     throw Error('history-mismatch');
@@ -526,6 +527,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             ...(workExecution?{workExecution}:{}),
             ...(replacementSuccessor?{observedAt:reply.observedAt,evidence:reply.evidence}:{}), baseRevision:p.baseRevision,activityBasis:p.basis,
             replacementSource:{documentId:message.documentId,browserDocumentId:sender.documentId,successor:replacementSuccessor,departedActivity,
+              ...(reloadedUnbound && !workExecution?{confirmedTurnId:p.head.turnId}:{}),
               ...(workExecution?{workExecution}:{}),
               ...(replacementActivityGap?{activityTurnId:executionBasis.activity.messageId.slice(5,-10)}:{})}},
             undefined,authorizeReply);

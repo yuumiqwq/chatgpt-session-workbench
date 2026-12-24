@@ -5,7 +5,7 @@
     const expectedURL = globalThis.__workbenchRecoveryURL; delete globalThis.__workbenchRecoveryURL;
     if (location.href !== expectedURL) return;
   }
-  const VERSION = '0.4.81';
+  const VERSION = '0.4.82';
   const L = globalThis.BookmarkLibraries;
   const storageChanged = (changes, ...names) => L?.collectionChanged(changes, names) ?? names.some(name => Boolean(changes[name]));
   if (globalThis.__workbenchReceiver?.version === VERSION) {
@@ -633,7 +633,8 @@
       const userCompletion = successor && (BookmarkModel.recoverableWorkUserActivity(storedActivity,storedReply) && observed.userMessageId===storedReply.userMessageId ||
         observed.userMessageId!==storedReply?.userMessageId && BookmarkModel.recoverableWorkSupplementalActivity(storedActivity,storedReply) && D.executionPair(document,entries));
       const eligible = successor ? BookmarkModel.recoverableBoundActivity(storedActivity,storedReply) ||
-        BookmarkModel.recoverableWorkActivityGap(storedActivity,storedReply) || userCompletion :
+        BookmarkModel.recoverableWorkActivityGap(storedActivity,storedReply) || userCompletion ||
+        BookmarkModel.reloadedUnboundWork(storedActivity,storedReply,documentId) :
         BookmarkModel.replacedUnboundActivity(storedActivity,storedReply,collectorTabId,documentId);
       if (!eligible || sameDocument && storedActivity.source.routeEpoch!==healthEpoch ||
           !sameDocument && storedRevision !== baseRevision) return;
@@ -982,7 +983,10 @@
       // Keep this newly validated pair stable through the completion quiet window.
       // Previously seen old users were rejected above; this does not rebase storage.
       const completedTurn = D.completedTurnEvidence(nodes, observed);
-      if (user && (!head || observed.userMessageIds.includes(head) || completedTurn || activeTurn)) userHeads.set(route, user);
+      // A committed local user can mount before its assistant, after a replay
+      // hid the previous head. Remember it before adding it to knownUsers.
+      const committedSend = localSend && localSend.user === user && !localSend.detached;
+      if (user && (!head || observed.userMessageIds.includes(head) || completedTurn || activeTurn || committedSend)) userHeads.set(route, user);
       for (const id of observed.userMessageIds) knownUsers.add(`${route}:${id}`);
       while (knownUsers.size > 512) knownUsers.delete(knownUsers.values().next().value);
       while (messageUsers.size > 512) messageUsers.delete(messageUsers.keys().next().value);
@@ -1389,6 +1393,9 @@
       // A fresh document cannot own the previous collector's unbound run. Once
       // the ordinary observation is rejected, verify this user's terminal
       // answer against fresh history instead of waiting for a bookmark click.
+      if (attempt.blocked && attempt.reason==='missing-user-ancestry' && BookmarkModel.reloadedUnboundWork(storedActivity,storedReply,documentId)) {
+        recoverWorkHead(observed,entries,true);
+      }
       if (attempt.blocked && ['activity-instance-required','retired-identity'].includes(attempt.reason)) {
         if (observed.author==='assistant' && observed.phase==='complete') void checkMissingWorkTail(mounted,true);
         recoverWorkHead(observed,entries,true);

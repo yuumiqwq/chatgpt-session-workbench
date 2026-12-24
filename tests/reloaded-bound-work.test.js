@@ -87,3 +87,48 @@ for (const mode of ['old reply','still working','stale','pending','render busy',
     assert.deepEqual(bookmark.activity,activity);
     assert.equal(M.markerState(bookmark).marker,null);
   });
+
+for (const mode of ['ordered','short page','late','no order','older','running','pending','stale','different final','duplicate tab','stop','changed'])
+  test('reloaded Work can retire unbound r21 only for a verified later answer: '+mode,async()=>{
+    const state=M.addBookmark(M.emptyState(),{url,title:'Unbound Work recovery'});
+    const unbound={...activity,revision:25,baseReplyRevision:21};
+    delete unbound.messageId;
+    const entry=state.bookmarks[0];
+    Object.assign(entry,{replyState:{...saved,revision:21,marker:{...saved.marker,generation:21}},activity:unbound});
+    const latest=history(mode==='different final'?15:14,mode!=='running',mode==='stale'?startedAt-1:startedAt);
+    if (mode==='short page'||mode==='older') latest.messages[0].userCreatedAt=saved.observedAt+(mode==='older'?-1:500);
+    else if (mode!=='no order') latest.messages.unshift({id:uuid(12),role:'user'});
+    let view=['late','pending'].includes(mode)?null:latest;
+    const f=await contentFixture({route:url,startedAt,initial:{sessionBookmarks:state},beforeStart(g){
+      g.document.readyState='complete';
+      g.work(13,{controls:false});g.work(14,{controls:false});
+      const composer=g.composer();
+      if(mode==='stop') g.node('button',{'aria-label':'停止'},'',composer.form);
+      const c=g.context.chrome,tab={id:1,windowId:1,url,active:false};
+      c.tabs.get=async()=>tab;c.tabs.query=async()=>mode==='duplicate tab'?[tab,{...tab,id:2}]:[tab];
+      c.scripting.executeScript=async args=>[{frameId:0,documentId:'browser-document',
+        result:args.world==='MAIN'?{view,requested:true}:url}];
+      if(mode==='changed'){
+        const write=c.storage.local.set.bind(c.storage.local);
+        c.storage.local.set=async values=>{
+          await write(values);
+          if(values.sessionBookmarks?.bookmarks[0]?.replyState.revision===22)view=null;
+        };
+      }
+    }});
+    await f.elapse(2000);
+    if(mode==='late'){
+      assert.deepEqual(f.bookmark(1),entry);view=latest;
+      await f.emitWindow('message',{source:f.window,origin:f.location.origin,data:{channel:'session-bookmarks-work-execution',route:id}});
+      await f.elapse(1400);
+    }
+    const result=f.bookmark(1);
+    if(!['ordered','short page','late'].includes(mode)){
+      assert.deepEqual(result,entry);assert.equal(M.markerState(result).marker,null);return;
+    }
+    assert.equal(result.replyState.messageId,replyId(14));
+    assert.equal(result.replyState.revision,22);assert.equal(result.activity,undefined);
+    assert.equal(M.markerState(result).marker,'red');
+    const health=await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-refresh',action:'health'});
+    assert.equal(health.currentValid,true);
+  });

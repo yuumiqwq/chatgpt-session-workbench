@@ -12,6 +12,44 @@ async function setup(){
  }});await settle(f);const panel=await f.mountPanel();return{f,old,composer,panel};
 }
 
+test('r21: a local user mounted during history replay releases its completed turn before the next run',async()=>{
+ const state=M.addBookmark(M.emptyState(),{url:chat(1),title:'Replayed Work history'});
+ state.bookmarks[0].replyState={author:'assistant',phase:'generating',messageId:mid(1),userMessageId:uid(1),revision:21,observedAt:100};
+ let old,composer;
+ const f=await contentFixture({initial:{sessionBookmarks:state},beforeStart(g){
+  old=g.work(1,{phase:'in_progress',controls:false});composer=g.composer();
+  g.context.chrome.tabs.get=async()=>({id:1,url:chat(1),active:true,windowId:1});
+  g.context.chrome.windows={get:async()=>({focused:true})};
+ }});
+ const panel=await f.mountPanel(),marker=()=>panel.querySelector('.reply-marker')?.textContent;
+ const read=async()=> (await f.chrome.tabs.sendMessage(1,{channel:'session-bookmarks-diagnostics',action:'read'})).collection;
+ await settle(f);
+ old.outer.remove();const history=f.work(2,{controls:false});await f.mutate();await settle(f);
+ history.outer.remove();f.document.body.append(old.outer);await f.mutate();await settle(f);
+ assert.equal((await read()).snapshotReason,'known-user-replay');
+ assert.equal(f.bookmark(1).replyState.revision,21);
+
+ composer.input.textContent='new local question';await f.dispatch('click',composer.send,{isTrusted:true});
+ composer.input.textContent='';old.outer.remove();
+ const user=f.work(3,{assistant:false,phase:'in_progress',controls:false,text:'new local question'});
+ await f.mutate(0);user.outer.remove();
+ // The second run starts without another local submit event.
+ for(const n of [3,4]){
+  const turn=f.work(n,{phase:'in_progress',controls:false});
+  const stop=f.node('button',{'aria-label':'停止'},'',composer.form);
+  await f.mutate();await settle(f);
+  assert.equal(marker(),undefined);assert.equal(f.bookmark(1).activity.messageId,mid(n));
+  stop.remove();turn.turn.setAttribute('data-talvt-turn-state','complete');await f.mutate();await settle(f);
+  assert.equal(marker(),'!');assert.equal(f.bookmark(1).replyState.messageId,mid(n));
+  const d=await read();
+  assert.equal(d.localHead,uid(n));assert.equal(d.localSend,null);
+  assert.equal(d.health.activityProof.head,mid(n));assert.equal(d.health.currentValid,true);
+ }
+ f.document.body.append(history.outer);await f.mutate();await settle(f);
+ assert.equal((await read()).snapshotReason,'known-user-replay');
+ assert.equal(f.bookmark(1).replyState.messageId,mid(4));
+});
+
 for(const virtualized of [false,true])for(const immediate of [false,true])test('committed local send survives a retained completed tail, virtualized user='+virtualized+', same DOM commit='+immediate,async()=>{
  const {f,old,composer,panel}=await setup();
  await f.dispatch('click',composer.send,{isTrusted:true});composer.input.textContent='';

@@ -531,6 +531,13 @@
       history.userMessageId && history.messageId===history.userMessageId.replace(/-user$/, '-assistant') &&
       recoverableWorkUserActivity(activity,{...history,author:'user',phase:'complete',messageId:history.userMessageId});
   }
+  // A new document can verify a later Work turn against fresh server history
+  // when the previous run ended without ever binding an assistant ID.
+  function reloadedUnboundWork(activity, history, documentId) {
+    return Boolean(documentId && activity?.phase==='unresolved' && !activity.messageId &&
+      history?.phase==='generating' && recoverableWorkSupplementalActivity(activity,history) &&
+      activity.source.documentId!==documentId);
+  }
   function workSupplementalReply(history) {
     return Boolean(history && new RegExp('^work-' + UUID + '-user$', 'i').test(history.userMessageId||'') &&
       (history.author==='user' && history.phase==='complete' && history.messageId===history.userMessageId ||
@@ -591,7 +598,9 @@
           execution.userMessageId===input.userMessageId && JSON.stringify(execution)===JSON.stringify(source.workExecution);
         const userCompletion = successor && recoverableWorkUserActivity(activity,saved) && input.userMessageId === saved.userMessageId || supplemental;
         const activityGap = successor && recoverableWorkActivityGap(activity,saved) && source.activityTurnId === activity.messageId.slice(5,-10);
-        const eligible = successor ? (recoverableBoundActivity(activity,saved) || activityGap || userCompletion) &&
+        const unbound = successor && reloadedUnboundWork(activity,saved,source.documentId) &&
+          input.messageId === `work-${source.confirmedTurnId}-assistant`;
+        const eligible = successor ? (recoverableBoundActivity(activity,saved) || activityGap || userCompletion || unbound) &&
           (activity.source.tabId === input.sourceTabId || sameActivity(activity,source.departedActivity)) :
           replacedUnboundActivity(activity,saved,input.sourceTabId,source.documentId);
         if (!eligible || !source.documentId || !source.browserDocumentId ||
@@ -914,7 +923,7 @@
     return [...state.categories];
   }
   const api = { VERSION, REMOVED, emptyState, demoState, demoLink, isConversation, label, normalizeURL, normalizeDotsURL, isDotsPage, normalizeDotsBinding, normalizeArchive, mergeArchive, normalizeState, addBookmark, updateBookmark, moveBookmark, removeBookmark, createCategory, reorderCategory, renameCategory, deleteCategory, createProject, joinProject, renameProject, dissolveProject, detachBookmark, mergeImport, sortedBookmarks, sortedCategories, conversationActivity, normalizeReplyState, observeReply, awaitingReply, awaitingPermission, replyCounts };
-  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkActivityGap, recoverableWorkUserActivity, recoverableWorkSupplementalActivity, workSupplementalReply, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
+  Object.assign(api, { archiveCategory, editArchive, restoreArchive, sameActivity, boundReplySource, canSelectReply, departedUnboundActivity, replacedUnboundActivity, recoverableBoundActivity, recoverableWorkActivityGap, recoverableWorkUserActivity, recoverableWorkSupplementalActivity, reloadedUnboundWork, workSupplementalReply, sessionReceiptMatches, markerState, permissionViewKey, reduceReply, reduceSession, normalizeActivity, normalizeEvidence });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BookmarkModel = Object.freeze(api);
 })(globalThis);
