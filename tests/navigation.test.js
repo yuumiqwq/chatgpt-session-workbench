@@ -76,6 +76,24 @@ function fixture(tabs = []) {
   };
   return { api, calls, open: createNavigator(api) };
 }
+test('normal and InPrivate clicks never share a pending activation or cross modes', async () => {
+  const f = fixture([{id:8, url:chat, windowId:7, incognito:false}, {id:9, url:chat, windowId:3, incognito:true}]);
+  const [normal,privateTab] = await Promise.all([f.open(chat,{id:7}),f.open(chat,{id:3,incognito:true})]);
+  assert.equal(normal.id,8);
+  assert.equal(privateTab.id,9);
+});
+for(const incognito of [true,false])test('open, highlight and close stay in the panel browsing mode: '+incognito, async () => {
+  const f = fixture([{id:9, url:chat, windowId:3, incognito:!incognito}]);
+  const owner = {id:7,incognito};
+  f.api.windows.getCurrent=async()=>owner;
+  let snapshot;
+  const tracker=createTabTracker(f.api,s=>snapshot=s);
+  await tracker.refresh();tracker.destroy();
+  assert.equal(snapshot.openIds.size,0);
+  assert.equal(await createCloser(f.api)(chat),false);
+  await f.open(chat,owner);
+  assert.deepEqual(f.calls.at(-1),['create',{url:chat,active:true,windowId:7}]);
+});
 test('同 UUID 的路径、大小写、跟踪参数差异复用另一窗口的非活动标签页', async () => {
   const f = fixture([{ id: 1, url: 'https://example.com/', windowId: 2, active: true },
     { id: 8, url: `https://chatgpt.com/g/g-test/c/${uuid.toUpperCase()}/?utm_source=x#end`, windowId: 7, active: false }]);

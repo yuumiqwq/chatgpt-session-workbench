@@ -41,18 +41,19 @@
   }
   function createNavigator(browser, { onCreated, exclude = () => false } = {}) {
     const pending = new Map();
-    async function activate(link) {
+    async function activate(link, owner) {
+      const sameMode = tab => Boolean(tab.incognito) === Boolean(owner?.incognito);
       const tabs = await browser.tabs.query({});
       const match = tabs.find(tab => {
-        if (!Number.isInteger(tab.id) || tab.id < 0 || exclude(tab)) return false;
+        if (!Number.isInteger(tab.id) || tab.id < 0 || !sameMode(tab) || exclude(tab)) return false;
         return tabConversationId(tab) === link.id;
       });
       if (!match) {
-        const tab = await browser.tabs.create({ url: link.url, active: true });
+        const tab = await browser.tabs.create({ url: link.url, active: true, ...(owner ? { windowId: owner.id } : {}) });
         return finishCreatedTab(tab, onCreated, link.url);
       }
       const verify = tab => {
-        if (!tab || tab.id !== match.id || exclude(tab) || tabConversationId(tab) !== link.id) throw Error('页面已变化');
+        if (!tab || tab.id !== match.id || !sameMode(tab) || exclude(tab) || tabConversationId(tab) !== link.id) throw Error('页面已变化');
         return tab;
       };
       verify(await browser.tabs.get(match.id));
@@ -62,15 +63,16 @@
       await browser.windows.update(activated.windowId, { focused: true });
       return activated;
     }
-    return function open(input) {
+    return function open(input, owner) {
       const link = navigationLink(input);
       if (link.kind !== 'chatgpt') return Promise.resolve(false);
-      if (!pending.has(link.id)) {
+      const key = (owner?.incognito ? 'private:' : 'normal:') + link.id;
+      if (!pending.has(key)) {
         // Coalesce repeated activation while querying/creating; never create on an API failure.
-        const operation = activate(link).finally(() => pending.delete(link.id));
-        pending.set(link.id, operation);
+        const operation = activate(link, owner).finally(() => pending.delete(key));
+        pending.set(key, operation);
       }
-      return pending.get(link.id);
+      return pending.get(key);
     };
   }
   function createTabTracker(browser, changed) {
@@ -103,10 +105,12 @@
       let snapshot = { openIds: new Set(), openOrder: new Map(), activeId: null, windowActiveIds: new Map() };
       const activeTabs = [];
       try {
-        const [tabs, focused] = await Promise.all([
+        const [allTabs, focused, owner] = await Promise.all([
           browser.tabs.query({}),
-          browser.windows?.getLastFocused ? browser.windows.getLastFocused().catch(() => null) : null
+          browser.windows?.getLastFocused ? browser.windows.getLastFocused().catch(() => null) : null,
+          browser.windows?.getCurrent?.()
         ]);
+        const tabs = allTabs.filter(tab => Boolean(tab.incognito) === Boolean(owner?.incognito));
         if (closed || ticket !== sequence) return;
         const present = new Set(tabs.map(tab => tab.id));
         for (const id of tabOrders.keys()) if (!present.has(id)) tabOrders.delete(id);
@@ -172,7 +176,8 @@
       if (!pending.has(link.id)) {
         const operation = (async () => {
           const [tabs, current] = await Promise.all([browser.tabs.query({}), browser.windows.getCurrent()]);
-          const matches = tabs.filter(t => Number.isInteger(t.id) && t.id >= 0 && tabConversationId(t) === link.id)
+          const sameMode = tab => Boolean(tab.incognito) === Boolean(current.incognito);
+          const matches = tabs.filter(t => Number.isInteger(t.id) && t.id >= 0 && sameMode(t) && tabConversationId(t) === link.id)
             .sort((a, b) => Number(b.windowId === current.id) - Number(a.windowId === current.id) ||
               a.windowId - b.windowId || (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
           for (const candidate of matches) {
@@ -184,7 +189,7 @@
               if (!(await browser.tabs.query({})).some(t => t.id === candidate.id)) continue;
               throw error;
             }
-            if (tabConversationId(tab) !== link.id) continue;
+            if (!sameMode(tab) || tabConversationId(tab) !== link.id) continue;
             await browser.tabs.remove(tab.id);
             return tab.id;
           }

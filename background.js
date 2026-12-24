@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.80';
+  const BACKGROUND_VERSION = '0.4.81';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -184,7 +184,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     const peers = tabs.filter(tab => [tab.url, tab.pendingUrl].some(url => url && BookmarkClosedWatch.pageId(url) === id));
     if (peers.length !== 1) return false;
     const tab = peers[0];
-    return tab.id === tabId && !tab.incognito && !tab.frozen && !tab.discarded && !tab.pendingUrl &&
+    return tab.id === tabId && !tab.frozen && !tab.discarded && !tab.pendingUrl &&
       BookmarkSessionRefresh.pageId(tab.url) === id &&
       (closedActivity ? closedWatch.ownsClosedActivity(tab,id,closedActivity) : !closedWatch.isTemporary(tab));
   }

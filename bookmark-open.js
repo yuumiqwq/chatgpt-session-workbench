@@ -25,15 +25,15 @@
       }catch{return {schema:1,implementation:'selected-page-v2',reason:'storage-unavailable',events:[]};}
     }
     const navigate=N.createNavigator(browser,{exclude:isOwnedTemporary,onCreated:async(tab,url)=>{await groupCreated(tab.id,url);created.add(tab.id);}});
-    async function execute(id,windowId){
+    async function execute(id,windowId,key){
       await record(id,'received',{windowId});await ready();
       const state=await repository.dispatch('load'),bookmark=state.state.bookmarks.find(b=>b.id===id&&b.kind==='chatgpt');
       if(!bookmark)throw Error('收藏已变化');
       const window=await browser.windows.get(windowId);
-      if(!window.focused||window.type!=='normal'||window.incognito)throw Error('请选择收藏所在窗口');
+      if(!window.focused||window.type!=='normal')throw Error('请选择收藏所在窗口');
       const ticket={nonce:crypto.randomUUID(),id,url:bookmark.url,revision:bookmark.replyState?.revision||0,activity:bookmark.activity||null,at:now()};
       const temporaryCount=(await browser.tabs.query({})).filter(t=>{try{return M.normalizeURL(t.pendingUrl||t.url).id===id&&isOwnedTemporary(t);}catch{return false;}}).length;
-      const tab=await navigate(bookmark.url),fresh=created.delete(tab.id);
+      const tab=await navigate(bookmark.url,window),fresh=created.delete(tab.id);
       await record(id,'opened',{tabId:tab.id,fresh,temporaryCount,revision:ticket.revision});
       // Navigation may reuse a page in another window. Subsequent selection and
       // cancellation checks belong to that destination, selected by this click.
@@ -51,7 +51,7 @@
         if(tab.pendingUrl || M.normalizeURL(tab.url).id!==id){await record(id,'deferred',{reason:'selection-source-changed'});return {opened:true,recovery:'deferred'};}
         ticket.url=tab.url;
       }
-      openingTabs.set(id,{tabId:tab.id,windowId,url:ticket.url});
+      openingTabs.set(key,{tabId:tab.id,windowId,url:ticket.url});
       let documentId,epoch=fresh?undefined:sourceEpoch(tab.id),contentId,routeEpoch;
       let canceled=null,checking=false,phase='waiting-page',selectionIntent=null,selectionRetries=0;
       const cancel=reason=>{canceled ||= reason;};
@@ -116,15 +116,16 @@
       } finally {for(const [event,fn] of subscriptions)event.removeListener?.(fn);}
     }
     function open(id,windowId){
-      if(!pending.has(id)){const task=execute(id,windowId).catch(async error=>{await record(id,'failed',{reason:'open-failed'});throw error;}).finally(()=>{pending.delete(id);openingTabs.delete(id);});pending.set(id,task);}
-      const task=pending.get(id),opening=openingTabs.get(id);
+      const key=windowId+':'+id;
+      if(!pending.has(key)){const task=execute(id,windowId,key).catch(async error=>{await record(id,'failed',{reason:'open-failed'});throw error;}).finally(()=>{pending.delete(key);openingTabs.delete(key);});pending.set(key,task);}
+      const task=pending.get(key),opening=openingTabs.get(key);
       if(!opening||opening.windowId!==windowId)return task;
       // Only another explicit panel click may bring its own pending fresh tab
       // forward. The polling loop never activates tabs or focuses windows.
       return (async()=>{
         try {
           const live=await browser.tabs.get(opening.tabId),window=await browser.windows.get(windowId);
-          if(live.windowId===windowId&&(live.pendingUrl||live.url)===opening.url&&window.type==='normal'&&!window.incognito){
+          if(live.windowId===windowId&&(live.pendingUrl||live.url)===opening.url&&window.type==='normal'){
             if(!live.active)await browser.tabs.update(live.id,{active:true});
             if(!window.focused)await browser.windows.update(windowId,{focused:true});
           }

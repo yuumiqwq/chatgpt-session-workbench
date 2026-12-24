@@ -14,7 +14,7 @@
       running = true;
       try {
         const window = await browser.windows.get(windowId);
-        if (!window.focused || window.type !== 'normal' || window.incognito) throw Error('请选择当前会话');
+        if (!window.focused || window.type !== 'normal') throw Error('请选择当前会话');
         const selected = await browser.tabs.query({active:true,windowId});
         if (selected.length !== 1) throw Error('请选择当前会话');
         const tab=selected[0], link=M.normalizeURL(tab.url), epoch=sourceEpoch(tab.id), selectionEpoch=browserEpoch;

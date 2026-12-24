@@ -3,7 +3,7 @@
   const M = globalThis.BookmarkModel;
   const L = globalThis.BookmarkLibraries;
   const Dots = globalThis.BookmarkDots;
-  const PANEL_VERSION = '0.4.80';
+  const PANEL_VERSION = '0.4.81';
   const CodexStatus = globalThis.BookmarkCodexStatus;
   const $ = id => document.getElementById(id);
   const live = Boolean(globalThis.chrome?.runtime?.id && chrome.runtime.sendMessage && chrome.storage?.local);
@@ -540,7 +540,7 @@
       try {
         if (!live) throw new Error('请在 Edge 扩展侧栏中使用。');
         if (b.kind === 'demo') await chrome.tabs.create({ url: M.demoLink(b).url, active: true });
-        else if(archiveId)await openChat(b.url);
+        else if(archiveId)await openChat(b.url,await chrome.windows.getCurrent());
         else await call('open-bookmark',{id:b.id,windowId:await panelContext.getWindowId()});
       } catch (error) { if (error.opened) status(); else status(`打开会话失败：${error.message}`, true); }
     });

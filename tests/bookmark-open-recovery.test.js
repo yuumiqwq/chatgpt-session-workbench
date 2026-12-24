@@ -28,6 +28,22 @@ async function setup(mode='fresh'){
  return {f,panel,tail,calls,setActive:v=>active=v,setFocused:v=>focused=v};
 }
 async function click(f,panel){const pending=panel.querySelector('.bookmark-link').click();await settle(f,340);await pending;await settle(f);}
+for(const mode of ['reuse','fresh'])test('InPrivate sidebar opens the saved chat and tracks completion: '+mode,async()=>{
+ const {f,panel,calls}=await setup(mode);
+ const tabs=f.chrome.tabs,get=tabs.get,query=tabs.query,update=tabs.update,create=tabs.create;
+ f.chrome.windows.get=f.chrome.windows.getCurrent=async()=>({id:1,type:'normal',focused:true,incognito:true});
+ const privateTab=t=>({...t,incognito:true});
+ tabs.get=async(...args)=>privateTab(await get(...args));
+ tabs.query=async(...args)=>(await query(...args)).map(privateTab);
+ tabs.update=async(...args)=>privateTab(await update(...args));
+ tabs.create=async(...args)=>privateTab(await create(...args));
+ await click(f,panel);
+ assert.equal(calls.length,1);
+ if(mode==='fresh')assert.equal(calls[0][1].windowId,1);
+ assert.equal(calls[0][0],mode==='fresh'?'create':'update');
+ assert.equal(f.values.sessionBookmarks.bookmarks[0].replyState.revision,8);
+ assert.equal(panel.querySelector('.reply-marker')?.textContent,'!');
+});
 test('actual bookmark link creates a fresh page and automatically selects unanchored completion',async()=>{
  const {f,panel,calls}=await setup();assert.equal(f.D.messages(f.document).length,8);assert.equal(f.D.replyEvidence(f.document).completion.actions,false);
  assert.equal(f.values.sessionBookmarks.bookmarks[0].replyState.revision,7);assert.equal(panel.querySelector('.reply-marker'),null);
