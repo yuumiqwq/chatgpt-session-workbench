@@ -721,7 +721,15 @@
       const departedSource=proof.departedSource && sameActivity(previous,proof.departedSource);
       const backgroundCompletion=(source.tabId===previous.source.tabId || departedSource) && input.phase==='complete' &&
         proof.complete===true && proof.output===true && proof.active===false && proof.currentControl===false;
-      const reacquire=!sameSource && (source.current===true && source.tabId===previous.source.tabId || backgroundCompletion || recovery) &&
+      const turn=input.phase==='awaiting_permission'?proof.permissionTurnId:proof.primaryTurnId;
+      const reopened=departedSource && proof.soleOpenChat===true && proof.adapter==='composer-form-v1' &&
+        source.tabId!==previous.source.tabId && proof.currentControl===true && proof.complete===false &&
+        new RegExp('^'+UUID+'$','i').test(turn||'') && proof.replyId==='work-'+turn+'-assistant' &&
+        proof.head===previous.messageId && bookmark.replyState?.messageId===proof.replyId &&
+        bookmark.replyState.userMessageId==='work-'+turn+'-user' && bookmark.replyState.phase==='generating' &&
+        (input.phase==='running' && proof.active===true && !proof.permission ||
+         input.phase==='awaiting_permission' && proof.permission===true);
+      const reacquire=!sameSource && (source.current===true && source.tabId===previous.source.tabId || backgroundCompletion || recovery || reopened) &&
         ['running','unresolved'].includes(previous.phase) && (input.phase==='complete' || proof.currentControl===true && ['running','awaiting_permission'].includes(input.phase)) && previous.messageId &&
         proof.currentHead===previous.messageId && input.messageId===previous.messageId && proof.reacquire===true;
       if ((!sameSource && !reacquire) || sameSource && source.sequence <= previous.source.sequence) return keep('activity-stale-source');

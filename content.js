@@ -1174,7 +1174,13 @@
           control?.primaryTurn && head?.active && head.id !== activityAttempt.observation.messageId) {
         forgetActivityAttempt();
       }
-      if (Date.now()<activityRetryAt) return;
+      // A short-lived prompt may appear during the prior running sample's
+      // retry delay. Retry once on that transition, not on every DOM mutation.
+      if (Date.now()<activityRetryAt) {
+        if(!head?.permission || !control?.permissionTurn || !activityAttempt?.observation ||
+            activityAttempt.observation.phase==='awaiting_permission')return;
+        clearActivityRetry();
+      }
       const continuing=activityWitness && activityWitness.instance===storedActivity?.instance &&
         activityWitness.source.documentId===documentId && activityWitness.source.routeEpoch===healthEpoch;
       const reacquire=!continuing && ['running','unresolved'].includes(storedActivity?.phase) &&

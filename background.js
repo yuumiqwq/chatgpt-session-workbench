@@ -588,6 +588,15 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             Boolean(p.permissionMessageId && p.proof?.permissionTurnId && p.proof.permission && p.proof.currentControl) &&
             await soleOpenChat(live.id,link.id);
           requireSoleChat ||= isolatedPermission;
+          // A bookmark reopened in a new tab can still be running on the same
+          // Work turn. Verify both departure and exclusivity through commit.
+          if(p.proof?.reacquire===true && p.proof.currentControl===true &&
+              ['running','awaiting_permission'].includes(p.phase) && basis.activity?.source &&
+              basis.activity.source.tabId!==sender.tab.id && BookmarkModel.sameActivity(basis.activity,p.basis) &&
+              await activitySourceDeparted(basis.activity) && await soleOpenChat(live.id,link.id)){
+            departedActivity=basis.activity;
+            requireSoleChat=true;
+          }
           activityCurrentGuard=focused && !witnessedCurrent && !(p.phase==='complete' && p.proof?.complete===true && p.proof?.output===true &&
             p.proof?.active===false && p.proof?.currentControl===false);
           if(p.phase==='complete' && p.proof?.reacquire===true && p.proof.complete===true && p.proof.output===true &&
