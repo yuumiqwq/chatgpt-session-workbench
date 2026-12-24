@@ -395,7 +395,8 @@ namespace ChatGPTSessionWorkbench
                 // Compaction continues the current task, but any earlier final
                 // must be superseded before a matching task_complete can finish it.
                 else if (kind == "Reasoning" || kind == "ContextCompaction") { Activity("assistant"); relevant = true; }
-                else if (kind == "CommandExecution" || kind == "FileChange" || kind == "McpToolCall" || kind == "Extension" || kind == "ImageView")
+                else if (kind == "CommandExecution" || kind == "FileChange" || kind == "McpToolCall"
+                    || kind == "Extension" || kind == "ImageView" || kind == "SubAgentActivity")
                 {
                     Activity("tool");
                     relevant = true;

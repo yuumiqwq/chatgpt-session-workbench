@@ -209,6 +209,11 @@ test('compiled rollout host -> production background/model -> live panels: compl
   const chatMarker = () => panels[0].querySelector(`[data-bookmark-id="${M.normalizeURL(chat(1)).id}"]`).querySelector('.reply-marker');
   assert.equal(chatMarker()?.textContent, '!'); assert.equal(marker(panels[0]), '');
   await waitFor(() => requested === replies);
+  fs.appendFileSync(filename, record('event_msg', { type: 'item_completed', thread_id: id, turn_id: 't1',
+    item: { type: 'SubAgentActivity', kind: 'completed', agent_thread_id: other } }));
+  const beforeActivity = replies;
+  await f.advance(2000); await waitFor(() => replies > beforeActivity && requested === replies);
+  assert.equal(marker(panels[0]), ''); assert.equal(marker(panels[1]), '');
   fs.appendFileSync(filename, item('ContextCompaction', 't1') + item('AgentMessage', 't1', 'final_answer')
     + record('response_item', { type: 'message', role: 'assistant', phase: 'final_answer' })
     + record('event_msg', { type: 'task_complete', turn_id: 't1' })

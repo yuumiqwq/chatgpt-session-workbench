@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.82';
+  const BACKGROUND_VERSION = '0.4.83';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });

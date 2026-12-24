@@ -167,6 +167,29 @@ test('native messaging companion', async t => {
     const response = (await host.read()).threads[0];
     assert.equal(response.author, 'user'); assert.equal(response.phase, 'generating');
   });
+  await t.test('subagent activity preserves the parent turn through compaction without completing it', async () => {
+    append(started('parent'));
+    for (const kind of ['started', 'completed']) {
+      append(completedItem('parent', { type: 'SubAgentActivity', kind, agent_thread_id: otherId }));
+      const activity = (await host.read()).threads[0];
+      assert.equal(activity.phase, 'generating');
+      assert.equal(activity.author, 'tool');
+    }
+    append(completedItem('parent', { type: 'ContextCompaction' }),
+      completedItem('parent', { type: 'AgentMessage', phase: 'final_answer' }));
+    assert.equal((await host.read()).threads[0].phase, 'generating');
+    append(complete('parent'));
+    assert.equal((await host.read()).threads[0].phase, 'complete');
+  });
+  await t.test('subagent completion supersedes an early final and cannot supply a missing parent turn', async () => {
+    const activity = { type: 'SubAgentActivity', kind: 'completed', agent_thread_id: otherId };
+    append(started('parent'), final(), completedItem('parent', activity), complete('parent'));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+    append(final(), complete('parent'));
+    assert.equal((await host.read()).threads[0].phase, 'complete');
+    write(meta(), completedItem('parent', activity), final(), complete('parent'));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+  });
   await t.test('context compaction preserves a running turn for its later final and completion', async () => {
     append(started('compacted'), completedItem('compacted', { type: 'ContextCompaction', id: 'compact' }), final(), complete('compacted'));
     const result = (await host.read()).threads[0];
@@ -187,10 +210,12 @@ test('native messaging companion', async t => {
     write(meta(), completedItem('unstarted', { type: 'ContextCompaction' }), final(), complete('unstarted'));
     assert.equal((await host.read()).threads[0].phase, 'unknown');
   });
-  await t.test('compaction still validates thread and turn identity', async () => {
-    for (const [turn, thread] of [['other-turn', id], ['matching', otherId]]) {
-      append(started('matching'), completedItem(turn, { type: 'ContextCompaction' }, thread), final(), complete('matching'));
-      assert.equal((await host.read()).threads[0].phase, 'unknown');
+  await t.test('compaction and subagent activity still validate thread and turn identity', async () => {
+    for (const type of ['ContextCompaction', 'SubAgentActivity']) {
+      for (const [turn, thread] of [['other-turn', id], ['matching', otherId]]) {
+        append(started('matching'), completedItem(turn, { type }, thread), final(), complete('matching'));
+        assert.equal((await host.read()).threads[0].phase, 'unknown');
+      }
     }
   });
   await t.test('new turn tool activity immediately clears completion after settings', async () => {
