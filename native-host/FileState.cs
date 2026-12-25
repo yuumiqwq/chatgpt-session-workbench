@@ -303,10 +303,10 @@ namespace ChatGPTSessionWorkbench
             catch (InvalidOperationException) { return false; }
         }
 
-        private void LoseCertainty()
+        private void LoseCertainty(bool keepTurn = false)
         {
             phase = "unknown";
-            turn = null;
+            if (!keepTurn) turn = null;
             finalInTurn = false;
             author = null;
             updatedAt = null;
@@ -395,13 +395,20 @@ namespace ChatGPTSessionWorkbench
                 // Compaction continues the current task, but any earlier final
                 // must be superseded before a matching task_complete can finish it.
                 else if (kind == "Reasoning" || kind == "ContextCompaction") { Activity("assistant"); relevant = true; }
-                else if (kind == "CommandExecution" || kind == "FileChange" || kind == "McpToolCall"
+                else if (kind == "CommandExecution" || kind == "FileChange" || kind == "McpToolCall" || kind == "FunctionCallOutput"
                     || kind == "Extension" || kind == "ImageView" || kind == "SubAgentActivity")
                 {
                     Activity("tool");
                     relevant = true;
                 }
-                else { LoseCertainty(); relevant = true; }
+                else
+                {
+                    // A new item type can interrupt an answer without erasing a verified
+                    // task start. Require a fresh final and completion in that same turn.
+                    LoseCertainty(keepTurn: phase != "complete" && !String.IsNullOrWhiteSpace(kind)
+                        && !String.IsNullOrEmpty(turn) && suppliedTurn == turn);
+                    relevant = true;
+                }
             }
             else if (type == "response_item" && item == "message")
             {

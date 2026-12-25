@@ -231,7 +231,9 @@ test('compiled rollout host -> production background/model -> live panels: compl
   fs.appendFileSync(filename, record('event_msg', { type: 'thread_settings_applied', thread_id: id }));
   await f.advance(2000); await waitFor(() => requested === replies);
   assert.equal(marker(panels[0]), '!'); assert.equal(marker(panels[1]), '!');
-  fs.appendFileSync(filename, record('event_msg', { type: 'task_started', turn_id: 't3' }) + item('CommandExecution', 't3'));
+  fs.appendFileSync(filename, record('event_msg', { type: 'task_started', turn_id: 't3' })
+    + record('response_item', { type: 'function_call_output', output: 'PRIVATE-FIXTURE-CONTENT' })
+    + item('FunctionCallOutput', 't3') + item('CommandExecution', 't3'));
   await f.advance(2000); await waitFor(() => marker(panels[0]) === '' && marker(panels[1]) === '');
   fs.appendFileSync(filename, item('AgentMessage', 't3', 'final_answer') + record('event_msg', { type: 'task_complete', turn_id: 't3' }));
   await f.advance(2000); await waitFor(() => marker(panels[0]) === '!');

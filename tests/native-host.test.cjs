@@ -210,13 +210,26 @@ test('native messaging companion', async t => {
     write(meta(), completedItem('unstarted', { type: 'ContextCompaction' }), final(), complete('unstarted'));
     assert.equal((await host.read()).threads[0].phase, 'unknown');
   });
-  await t.test('compaction and subagent activity still validate thread and turn identity', async () => {
-    for (const type of ['ContextCompaction', 'SubAgentActivity']) {
+  await t.test('canonical activity still validates thread and turn identity', async () => {
+    for (const type of ['ContextCompaction', 'SubAgentActivity', 'FunctionCallOutput', 'FutureItem']) {
       for (const [turn, thread] of [['other-turn', id], ['matching', otherId]]) {
         append(started('matching'), completedItem(turn, { type }, thread), final(), complete('matching'));
         assert.equal((await host.read()).threads[0].phase, 'unknown');
       }
     }
+  });
+  await t.test('automation output in both rollout formats preserves the task and requires a later final', async () => {
+    const output = { type: 'FunctionCallOutput', kind: 'automation', output: 'PRIVATE-FIXTURE-CONTENT' };
+    append(started('automation'), record('response_item', { type: 'function_call_output', output: output.output }),
+      completedItem('automation', output));
+    const activity = (await host.read()).threads[0];
+    assert.equal(activity.phase, 'generating');
+    assert.equal(activity.author, 'tool');
+    assert.equal(JSON.stringify(activity).includes(output.output), false);
+    append(final(), completedItem('automation', output), complete('automation'));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+    append(completedItem('automation', { type: 'AgentMessage', phase: 'final_answer' }), complete('automation'));
+    assert.equal((await host.read()).threads[0].phase, 'complete');
   });
   await t.test('new turn tool activity immediately clears completion after settings', async () => {
     for (const start of [true, false]) {
@@ -251,6 +264,26 @@ test('native messaging companion', async t => {
   });
   await t.test('unrecognized canonical activity invalidates an earlier completed turn', async () => {
     append(started('future'), final(), complete('future'), completedItem('future', { type: 'FutureItem' }));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+    append(final(), complete('future'));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+  });
+  await t.test('unknown same-turn items clear earlier answers but allow a subsequent final and completion', async () => {
+    append(started('future'), final(), completedItem('future', { type: 'FutureItem', phase: 'final_answer' }));
+    const item = (await host.read()).threads[0];
+    assert.equal(item.phase, 'unknown');
+    assert.equal(item.author, null);
+    append(complete('future'));
+    assert.equal((await host.read()).threads[0].phase, 'unknown');
+    append(final(), complete('future'));
+    assert.equal((await host.read()).threads[0].phase, 'complete');
+  });
+  await t.test('unidentified items and missing starts cannot supply a turn for a later answer', async () => {
+    for (const item of [completedItem(undefined, { type: 'FutureItem' }), completedItem('future', {})]) {
+      append(started('future'), item, final(), complete('future'));
+      assert.equal((await host.read()).threads[0].phase, 'unknown');
+    }
+    write(meta(), completedItem('future', { type: 'FutureItem' }), final(), complete('future'));
     assert.equal((await host.read()).threads[0].phase, 'unknown');
   });
   await t.test('activity after an early final requires a new final answer', async () => {
@@ -308,6 +341,7 @@ test('native messaging companion', async t => {
     const metadata = record('session_meta', { id, instructions: 'X'.repeat(100000) });
     const padding = JSON.stringify(record('event_msg', { type: 'token_count', fixture: 'x'.repeat(4096) })) + '\n';
     fs.writeFileSync(filename, JSON.stringify(metadata) + '\n' + JSON.stringify(started('long-task')) + '\n');
+    append(completedItem('long-task', { type: 'FunctionCallOutput', kind: 'automation' }));
     fs.appendFileSync(filename, padding.repeat(1700));
     append(completedItem('long-task', { type: 'ContextCompaction' }));
     append(final(), complete('long-task'));
