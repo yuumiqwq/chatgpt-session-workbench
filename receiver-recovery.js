@@ -37,13 +37,14 @@
       finally { clearTimeout(timer); }
     }
     async function targets() {
+      if (repository.trackedTabs) return repository.trackedTabs();
       const [{ state }, tabs] = await Promise.all([repository.dispatch('load', { activeOnly: true }), browser.tabs.query({})]);
       const saved = new Set(state.bookmarks.filter(b => b.kind === 'chatgpt').map(b => b.id));
       return tabs.filter(t => saved.has(pageId(t.pendingUrl || t.url)));
     }
-    async function snapshot() {
+    async function snapshot(incognito) {
       await load();
-      return (await targets()).map(tab => {
+      return (await targets()).filter(t => incognito == null || !!t.incognito === incognito).map(tab => {
         const id = pageId(tab.pendingUrl || tab.url), record = records.get(tab.id);
         return record?.id === id && record.url === tab.url ? { ...record, history: [...record.history] } :
           { tabId: tab.id, id, url: tab.url, status: 'checking', reason: 'not-checked', history: [] };
@@ -122,7 +123,7 @@
         record.documentId = contentDocument; record.routeEpoch = routeEpoch;
         record.candidate = receipt.candidate || null; record.snapshotReason = receipt.snapshotReason || null;
         if (record.documentId !== contentDocument || record.routeEpoch !== routeEpoch) record.confirmed = null;
-        const saved = async () => (await repository.dispatch('load', { activeOnly: true })).state.bookmarks.find(b => b.id === id);
+        const saved = async () => (await repository.dispatch('load', { activeOnly: true, incognito: tab.incognito })).state.bookmarks.find(b => b.id === id);
         let bookmark = await saved(),stored=bookmark?.replyState;
         const same = (value,activity) => Boolean(value||activity) && M.sessionReceiptMatches(bookmark,{initialized:true,storedRevision:value?.revision||0,replyState:value,activity});
         const sameReceipt=value=>Boolean(value.replyState||value.activity) && M.sessionReceiptMatches(bookmark,{...value,initialized:true});
@@ -184,7 +185,7 @@
         try { await mark('unavailable', reason, { recoveryPending: true, confirmed: null, nextAttemptAt: now() + Math.min(60000, 2000 * 2 ** Math.min(record.attempts || 1, 5)) });
           const candidate = receipt?.health?.candidate || receipt?.candidate || record.candidate;
           if (candidate && ['state-conflict','unconfirmed-read'].includes(reason)) {
-            const bookmark = (await repository.dispatch('load', {activeOnly:true})).state.bookmarks.find(b=>b.id===id),saved=bookmark?.replyState;
+            const bookmark = (await repository.dispatch('load', {activeOnly:true,incognito:tab.incognito})).state.bookmarks.find(b=>b.id===id),saved=bookmark?.replyState;
             const activityConflict=receipt?.stateConflict===true && candidate.author==='assistant' && candidate.phase==='complete' &&
               ['running','unresolved'].includes(bookmark?.activity?.phase) && bookmark.activity.messageId && bookmark.activity.messageId!==candidate.messageId;
             if (saved && (activityConflict || ['author','phase','messageId','userMessageId'].some(k=>(candidate[k]??null)!==(saved[k]??null))))

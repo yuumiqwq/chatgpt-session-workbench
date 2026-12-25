@@ -19,7 +19,7 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     openedArchive.invalidateSource(id);
     if(permissionViews.delete(id))notifyMarkers();
   }
-  const BACKGROUND_VERSION = '0.4.84';
+  const BACKGROUND_VERSION = '0.4.85';
   const repository = BookmarkRepository.createRepository(chrome.storage.local, { onProjection() {
     void chrome.runtime.sendMessage?.({ channel: 'session-bookmarks-marker', action: 'projected' })?.catch(() => {});
   } });
@@ -561,7 +561,8 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
             p.key!==null&&(typeof p.key!=='string'||p.key.length>1500))throw Error('reply-route-changed');
           const previous=permissionViews.get(sender.tab.id);
           if(previous?.documentId===message.documentId && previous.routeEpoch===message.routeEpoch && previous.sequence>=p.sequence)return {accepted:false};
-          permissionViews.set(sender.tab.id,{...p,id:link.id,tabId:sender.tab.id,documentId:message.documentId,routeEpoch:message.routeEpoch});
+          permissionViews.set(sender.tab.id,{...p,id:link.id,tabId:sender.tab.id,incognito:!!sender.tab.incognito,
+            documentId:message.documentId,routeEpoch:message.routeEpoch});
           notifyMarkers();return {accepted:true};
         }
         if (message.action === 'activity-observe') {
@@ -683,13 +684,16 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
     }
     if (message.action === 'reply-select') return false;
     if (message.action === 'marker-status') {
-      respond({ ok: true, openedArchive: openedArchive.current(),
-        projections: openedArchive.projections(), permissionViews:[...permissionViews.values()] });
+      const incognito = message.payload?.incognito === true;
+      const removed = new Set([...openedArchive.current(), ...openedArchive.current(true)].map(b => b.id));
+      respond({ ok: true, openedArchive: openedArchive.current(incognito),
+        projections: openedArchive.projections(incognito),
+        permissionViews:[...permissionViews.values()].filter(v => !removed.has(v.id) || v.incognito === incognito) });
       void openedArchive.sync().catch(() => {});
       return false;
     }
     if (message.action === 'receiver-status') {
-      Promise.all([receivers.snapshot(),closedWatch.confirmations()]).then(([records,confirmed]) => { respond({ ok: true, records:[...records,...confirmed], projections:repository.projections() }); void receivers.scan().catch(() => {}); },
+      Promise.all([receivers.snapshot(message.payload?.incognito === true),closedWatch.confirmations()]).then(([records,confirmed]) => { respond({ ok: true, records:[...records,...confirmed], projections:repository.projections() }); void receivers.scan().catch(() => {}); },
         () => respond({ ok: false, error: '页面状态读取失败。' }));
       return true;
     }
@@ -709,7 +713,8 @@ function createWorkbench(chrome, collectionLifecycle, { panels, panelVisibility,
       return true;
     }
     if (message.action === 'collect-diagnostics') {
-      BookmarkDiagnostics.collect({ browser: chrome, repository, codexStatus, model: BookmarkModel, backgroundVersion: BACKGROUND_VERSION,
+      BookmarkDiagnostics.collect({ browser: chrome, repository, readOpened: openedArchive.readOpened, incognito: message.payload?.incognito === true,
+        codexStatus, model: BookmarkModel, backgroundVersion: BACKGROUND_VERSION,
         collectionHealth:id=>openedRefresh.health(id), receiverHealth:id=>receivers.health(id),
         targetId: message.payload?.targetId, windowId: message.payload?.windowId }).then(
         async diagnostic => {

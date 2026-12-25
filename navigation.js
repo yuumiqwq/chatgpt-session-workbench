@@ -110,7 +110,8 @@
           browser.windows?.getLastFocused ? browser.windows.getLastFocused().catch(() => null) : null,
           browser.windows?.getCurrent?.()
         ]);
-        const tabs = allTabs.filter(tab => Boolean(tab.incognito) === Boolean(owner?.incognito));
+        snapshot.incognito = Boolean(owner?.incognito);
+        const tabs = allTabs.filter(tab => Boolean(tab.incognito) === snapshot.incognito);
         if (closed || ticket !== sequence) return;
         const present = new Set(tabs.map(tab => tab.id));
         for (const id of tabOrders.keys()) if (!present.has(id)) tabOrders.delete(id);

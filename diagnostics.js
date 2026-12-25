@@ -342,13 +342,14 @@
       Promise.resolve().then(task).then(value => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(fallback); });
     });
   }
-  async function collect({ browser, repository, codexStatus, model, backgroundVersion, collectionHealth=async()=>null, receiverHealth=async()=>null, timeoutMs = 2000, targetId, windowId, now = Date.now }) {
+  async function collect({ browser, repository, readOpened, incognito, codexStatus, model, backgroundVersion, collectionHealth=async()=>null, receiverHealth=async()=>null, timeoutMs = 2000, targetId, windowId, now = Date.now }) {
     const startedAt = now();
     const automatic = deadline(()=>browser.storage.local.get(['sessionBookmarksOpenRefresh','sessionBookmarksClosedWatch']),timeoutMs,null);
     let loaded = await deadline(() => repository.dispatch('load'), timeoutMs, null);
     let state = loaded?.state || { bookmarks: [] }, storageReadAt = now();
     const parse = url => { try { const link = model.normalizeURL(url); return link.kind === 'chatgpt' ? link.id : null; } catch { return null; } };
-    const queried = await deadline(() => browser.tabs.query({ url: 'https://chatgpt.com/*' }), timeoutMs, null);
+    const allTabs = await deadline(() => browser.tabs.query({ url: 'https://chatgpt.com/*' }), timeoutMs, null);
+    const queried = incognito == null ? allTabs : allTabs?.filter(tab => Boolean(tab.incognito) === incognito);
     const dotsTargets=(queried||[]).filter(t=>Number.isInteger(t.id)&&(windowId==null||t.windowId===windowId)&&
       (model.isDotsPage?.(t.pendingUrl||t.url)||(t.pendingUrl||t.url)==='https://chatgpt.com/'))
       .sort((a,b)=>Number(b.active===true)-Number(a.active===true)).slice(0,4);
@@ -398,7 +399,17 @@
     const snapshot = await native;
     const latest = await deadline(() => repository.dispatch('load'), timeoutMs, null);
     if (latest?.state) { state = latest.state; storageReadAt = now(); }
+    if (readOpened && candidates.length) {
+      const ids = new Set(candidates.map(t => t.id));
+      for (const b of state.bookmarks) ids.delete(b.id);
+      if (ids.size) {
+        const opened = await deadline(() => readOpened(incognito), timeoutMs, []);
+        const removed = opened.filter(b => ids.has(b.id)).map(b => ({ ...b, openedArchive: true }));
+        state = { ...state, bookmarks: [...state.bookmarks, ...removed] };
+      }
+    }
     const bookmarks = prioritize(state.bookmarks.filter(b => b.kind !== 'demo').map(b => ({ id: b.id, kind: b.kind,
+      ...(b.openedArchive ? { openedArchive: true } : {}),
       saved: b.replyState ? { ...tail(b.replyState), revision: integer(b.replyState.revision), observedAt: integer(b.replyState.observedAt) } : null,
       activity:activity(b.activity),expected: marker(model.markerState?model.markerState(b).reply:b.replyState, b.kind) }))).slice(0, 200);
     const nativeModel = root.BookmarkCodexStatus || (typeof module !== 'undefined' && module.exports ? require('./codex-status.js') : null);

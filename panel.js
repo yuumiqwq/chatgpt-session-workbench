@@ -3,7 +3,7 @@
   const M = globalThis.BookmarkModel;
   const L = globalThis.BookmarkLibraries;
   const Dots = globalThis.BookmarkDots;
-  const PANEL_VERSION = '0.4.84';
+  const PANEL_VERSION = '0.4.85';
   const CodexStatus = globalThis.BookmarkCodexStatus;
   const $ = id => document.getElementById(id);
   const live = Boolean(globalThis.chrome?.runtime?.id && chrome.runtime.sendMessage && chrome.storage?.local);
@@ -43,7 +43,9 @@
   }
   function samplePanel(targetId, limit = 200) {
     const displayed = CodexStatus ? CodexStatus.applyToState(state,codexSnapshot) : state;
-    return panelDiagnostics.sample({ bookmarks: displayed.bookmarks, targetId, limit, receiverState,
+    const bookmarks = [...displayed.bookmarks, ...openedArchive.filter(b => tabState.openIds.has(b.id) &&
+      !displayed.bookmarks.some(active => active.id === b.id))];
+    return panelDiagnostics.sample({ bookmarks, targetId, limit, receiverState,
       markerView: b => { const view = M.markerState(b,markerProjections,permissionViews);
         return { ...view, expected: BookmarkDiagnostics.marker(view.reply,b.kind) }; }, renderedAt: markerRenderAt, version: PANEL_VERSION });
   }
@@ -75,7 +77,7 @@
     if (markerReading) { markerAgain = true; return; }
     markerReading = true;
     try {
-      const before = markerKey(), result = await call('marker-status');
+      const before = markerKey(), result = await call('marker-status', { incognito: tabState.incognito });
       markerProjections = result.projections || [];
       permissionViews=result.permissionViews||[];
       openedArchive=result.openedArchive||[];
@@ -126,7 +128,7 @@
     if (receiverReading) { receiverAgain = true; return; }
     receiverReading = true;
     try {
-      const result = await call('receiver-status');
+      const result = await call('receiver-status', { incognito: tabState.incognito });
       const before = markerKey();
       receiverRecords = result.records || [];
       if (before !== markerKey()) paintReceiverStates();
@@ -1473,7 +1475,7 @@
       const targetId = currentId || tabState.activeId;
       const beforeCollection = samplePanel(targetId,8);
       const beforeOpeningSettings = beforeSettings;
-      const text = panelContext.getWindowId().then(windowId => call('collect-diagnostics', { targetId, windowId }))
+      const text = panelContext.getWindowId().then(windowId => call('collect-diagnostics', { targetId, windowId, incognito: tabState.incognito }))
         .then(({ diagnostic }) => {
           diagnostic = BookmarkDiagnostics.fromBackground(diagnostic, { panelVersion: PANEL_VERSION,
             manifestVersion: chrome.runtime.getManifest?.().version, targetId });

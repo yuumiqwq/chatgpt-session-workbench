@@ -48,7 +48,7 @@
     }
     function sample({ bookmarks, targetId, markerView, receiverState, renderedAt, version, limit = 200 }) {
       const list = document.getElementById('bookmark-list');
-      const rendered = new Map([...list.querySelectorAll('.bookmark')].map(row => [row.dataset.bookmarkId,row]));
+      const rendered = new Map([...list.querySelectorAll('.bookmark')].map(row => [row.dataset.bookmarkId || row.dataset.pageId,row]));
       const brief = reply => reply ? { author: reply.author, phase: reply.phase, revision: reply.revision ?? null } : null;
       const order = new Map([...rendered.keys()].map((id,index) => [id,index]));
       const rows = [...bookmarks].sort((a,b) => Number(b.id === targetId) - Number(a.id === targetId) ||

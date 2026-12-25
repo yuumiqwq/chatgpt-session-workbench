@@ -72,7 +72,7 @@ function fixture() {
   return { document, context, D: context.BookmarkChatDOM, node, work, standard, composer };
 }
 
-async function contentFixture({ route = chat(1), beforeStart, initial = {}, connectNative, contentTimerDelay, startedAt = Date.parse('2026-10-17T04:59:59+08:00') } = {}) {
+async function contentFixture({ route = chat(1), beforeStart, initial = {}, incognito = false, connectNative, contentTimerDelay, startedAt = Date.parse('2026-10-17T04:59:59+08:00') } = {}) {
   const f = fixture(), { document, context } = f;
   let now = startedAt, nextTimer = 0, receiver;
   const contentReceivers = [];
@@ -91,12 +91,12 @@ async function contentFixture({ route = chat(1), beforeStart, initial = {}, conn
         calls.push(structuredClone(message));
         if (['session-bookmarks-codex','session-bookmarks-marker'].includes(message.channel)) { await panelMessages.emit(message); return; }
         return new Promise(resolve => {
-          const sender = { id: 'test', frameId: 0, documentId: 'browser-document', documentLifecycle: 'active', url: location.href, tab: { id: 1, url: location.href, windowId: 1 } };
+          const sender = { id: 'test', frameId: 0, documentId: 'browser-document', documentLifecycle: 'active', url: location.href, tab: { id: 1, url: location.href, windowId: 1, incognito } };
           if (!receiver(message, sender, result => resolve(structuredClone(result)))) resolve(undefined);
         });
       } },
-    tabs: { async get() { return { id: 1, url: location.href }; },
-      async query() { return [{ id: 1, windowId: 1, active: true, url: location.href }]; },
+    tabs: { async get() { return { id: 1, url: location.href, incognito }; },
+      async query() { return [{ id: 1, windowId: 1, active: true, url: location.href, incognito }]; },
       async sendMessage(tabId, message) {
         return new Promise(resolve => {
           let responded = false, pending = false;
@@ -161,8 +161,8 @@ async function contentFixture({ route = chat(1), beforeStart, initial = {}, conn
     await vm.runInContext('receivers.scan()', context);
     const panel = dom(); panel.panelHTML(source('panel.html'));
     const panelChrome = { ...chrome,
-      tabs: { ...chrome.tabs, async query() { return [{ id: 1, windowId: 1, active: true, url: location.href }]; } },
-      windows: { async getCurrent() { return { id: 1 }; }, async getLastFocused() { return { id: 1 }; } },
+      tabs: { ...chrome.tabs, async query() { return [{ id: 1, windowId: 1, active: true, incognito, url: location.href }]; } },
+      windows: { async getCurrent() { return { id: 1, incognito }; }, async getLastFocused() { return { id: 1, incognito }; } },
       runtime: { ...chrome.runtime, onMessage: panelMessages,
         sendMessage(message) {
           return new Promise(resolve => {
